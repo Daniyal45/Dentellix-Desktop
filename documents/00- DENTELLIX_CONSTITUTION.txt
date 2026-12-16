@@ -1,0 +1,512 @@
+================================================================================
+DENTELLIX SYSTEM CONSTITUTION (CLAUDE.txt)
+================================================================================
+Project: Dentellix
+Document Version: 0.4
+Status: Living Document (Volatile Section: 7 - DentalXChange Integration)
+Last Updated: 2026-12-16
+
+NOTICE TO CODING AGENT:
+This is the single source of truth for the Dentellix codebase. Every code
+decision must comply with Section 2 (Hard Invariants). Do NOT assume answers
+to any item marked [OPEN — ask before coding]. Stop and ask the user for
+clarification before writing code that depends on them.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. PROJECT IDENTITY & SCOPE
+--------------------------------------------------------------------------------
+- Product Name: Dentellix
+- Architecture: Two-part application:
+  1. Dentellix Cloud: Multi-tenant FastAPI server (Dockerized).
+  2. Dentellix Desktop: Client-side Windows program running on the clinic's
+     local computer, bundled and distributed as an .exe installer built with
+     NSIS.
+- Primary Purpose (MVP): Dental insurance eligibility integration connecting
+  local OpenDental (MySQL/MariaDB) databases to the DentalXChange Eligibility
+  API.
+- Scope Boundaries:
+  - In Scope (v1): Patient/Appointment syncing for dashboard visibility,
+    appointment-windowed eligibility verification, outbound-only desktop
+    agent, multi-tenant RLS isolation.
+  - Out of Scope (v1): Full Dental RCM (claims, payments, AR aging, denials).
+    Architecture must remain extensible so RCM can be added in Phase 2 without
+    rewriting the tenant/auth/data model.
+
+
+--------------------------------------------------------------------------------
+2. HARD INVARIANTS (NEVER VIOLATE)
+--------------------------------------------------------------------------------
+1.  Outbound-Only Desktop:
+    Dentellix Desktop initiates all network connections to Dentellix Cloud.
+    The Cloud NEVER initiates a connection to a clinic. No inbound ports, no
+    NAT traversal, no port-forwarding at clinics. Cloud-to-clinic requests are
+    implemented as queued commands pulled/pushed over the desktop's outbound
+    connection.
+
+2.  Control Plane vs Data Plane:
+    - WebSocket (Control Plane): Small, loss-tolerant control events ONLY
+      (command.issued, command.ack, command.completed, command.failed,
+      results.ready, sync.requested, ping, pong).
+    - HTTPS (Data Plane): ALL patient, appointment, and eligibility payloads
+      MUST travel over idempotent HTTPS POST batches. NEVER send PHI or bulk
+      data over WS frames.
+
+3.  Command-and-Replication Pattern:
+    Cloud requests clinic data by inserting a durable commands row -> WS hint
+    to desktop -> desktop executes locally -> desktop pushes HTTPS batches
+    back. Offline desktops catch up via GET /commands?status=PENDING&since=.
+
+4.  Local SQLite Durability:
+    Dentellix Desktop MUST maintain a local SQLite database (WAL mode) for
+    staging queues, checkpoints, settings, and crash/restart recovery.
+
+5.  Tenant Isolation via Postgres RLS:
+    - Every tenant-scoped table MUST have Row-Level Security (RLS) enabled
+      (USING (tenant_id = current_setting('app.tenant_id')::uuid)).
+    - Prefer FORCE ROW LEVEL SECURITY.
+    - FastAPI session dependency MUST execute SET LOCAL app.tenant_id = ...
+      per transaction.
+    - Celery task hooks MUST set the same context per task transaction.
+    - BYPASSRLS service role is strictly reserved for migrations/admin/
+      provisioning.
+    - Tenant is ALWAYS derived from the authenticated JWT session; NEVER accept
+      tenant_id from client request body/query params.
+
+6.  End-to-End Idempotency:
+    - Desktop -> Cloud: Desktop generates UUIDs (batch_id, packet_id,
+      cycle_id). Cloud rejects duplicate batch_id with 200
+      {accepted: true, duplicate: true} without re-applying.
+    - Cloud -> DXC: Handled inside DXC adapter (assume idempotency or
+      "submission in doubt" state).
+    - Desktop Write-back -> OpenDental: Keyed on TransRefNum / eligibility
+      response ID.
+
+7.  Execution Placement:
+    DentalXChange API calls MUST execute inside Celery workers, NEVER in
+    FastAPI request handlers.
+
+8.  PHI/HIPAA Baseline:
+    - TLS in transit, encryption at rest (Postgres at rest + SQLCipher
+      page-level AES-256 for desktop SQLite via sqlcipher3).
+    - Audit log on every PHI read/write (tenant_id, agent_id, actor, action,
+      entity, entity_id, timestamp, request_id).
+    - NO PHI in logs (redact SSN, subscriber IDs, full names, DOB from all log
+      lines/errors).
+
+9.  Data Minimization:
+    Prefer scoped extracts (appointment-windowed, per-patient) over full-table
+    replication. Do NOT upload OpenDental benefit tables.
+
+10. OpenDental Source Constraints (MyISAM/MariaDB/MySQL):
+    - No transactions, no FKs, table-level locks.
+    - All queries MUST be short, keyset-paginated
+      (WHERE pk > :last ORDER BY pk LIMIT :n), never full scans.
+    - Normalize sentinel date '0001-01-01 00:00:00' to NULL.
+    - Transcode utf8mb3 to utf8mb4-safe for cloud.
+    - Handle dangling refs by skipping + logging + incrementing skip count
+      (never fail an entire batch).
+
+11. Natural Keys:
+    Preserve OpenDental natural keys (PatNum, AptNum, PatPlanNum, InsSubNum,
+    PlanNum, CarrierNum, ProvNum, ClinicNum) as source_* bigint columns in
+    the cloud DB.
+
+12. DXC Isolation Invariant:
+    NO code outside app/services/dxc/ may reference DentalXChange request/
+    response shapes, auth headers, error codes, or endpoint URLs. Everything
+    else interacts only with DXCAdapter protocol
+    (submit_eligibility(creds, packet) -> EligibilityResult).
+
+13. WS Auth:
+    WebSocket authentication MUST use Authorization: Bearer <jwt> in the
+    handshake header (never ?token= in URL).
+
+14. Desktop Distribution (NSIS):
+    Dentellix Desktop MUST be bundled and distributed as a Windows .exe
+    installer built with NSIS. The installer is responsible for deploying
+    the Dentellix Desktop runtime, registering it as a Windows service /
+    background process, and capturing the required configuration fields
+    (db_host, db_port, db_user, db_password, db_name, user_email,
+    user_password, client_key) during installation or first run.
+
+15. Encryption Library:
+    All symmetric encryption in the Desktop agent MUST use
+    ``cryptography.fernet`` (AES-128-CBC, random IV per token, HMAC-SHA256
+    authentication). ``cryptocode`` and any other toy/deprecated encryption
+    library are prohibited. Key derivation MUST use PBKDF2HMAC-SHA256.
+
+16. Async DB Drivers:
+    All database drivers used inside the asyncio event loop MUST be
+    async-native. Use ``aiomysql`` for OpenDental MySQL/MariaDB connections.
+    Synchronous drivers (``mysql-connector-python`` etc.) are prohibited
+    in async context — they block the event loop and freeze WS keepalives.
+
+
+--------------------------------------------------------------------------------
+3. SYSTEM ARCHITECTURE & DEPLOYMENT
+--------------------------------------------------------------------------------
+3.1 Core Topology
+- Dentellix Cloud (Docker): FastAPI (Web + WS), Celery + Beat, Redis
+  (broker/cache), PostgreSQL (single DB, RLS), Static React SPA served by
+  FastAPI.
+- Dentellix Desktop (Windows): Python service/background app distributed via
+  NSIS .exe installer, SQLite staging, connects locally to OpenDental
+  MySQL/MariaDB, outbound HTTPS + WSS to Cloud.
+- External: DentalXChange Eligibility API.
+
+3.2 Cloud Infrastructure [OPEN — ask before coding]
+- Hosting provider (AWS / GCP / Azure / On-Prem)?
+- Single region vs multi-region? Data residency constraints?
+- Reverse proxy / TLS termination (nginx, Caddy, Traefik, ALB, or FastAPI
+  direct)?
+- Deployment orchestration: Docker Compose on VM or Kubernetes?
+- Managed Redis/Postgres vs self-hosted in Docker?
+- Object storage (S3-compatible) required for generated docs/ERA files?
+- IPv6 required at clinics or IPv4 only?
+
+
+--------------------------------------------------------------------------------
+4. MULTI-TENANCY & PROVISIONING
+--------------------------------------------------------------------------------
+- Tenant Definition: One dental practice/clinic.
+- Client Key Format: XXXX-XXXX-XXXX-XXXX alphanumeric
+  (e.g., RT42-YM0E-OC3Z-KK4E). Provisioned in Cloud, entered by user in
+  Desktop settings.
+- Desktop Login Flow: Desktop sends client_key + user_email + user_password
+  -> Cloud validates -> returns JWT -> Desktop stores JWT encrypted in SQLite.
+
+[OPEN — ask before coding]
+- Tenant identification in URLs: UUID, slug, or subdomain?
+- Tenant provisioning flow: Admin UI, CLI, API? Self-enroll or Dentellix
+  staff issued?
+- Can one tenant have multiple OpenDental DBs or multiple ClinicNum
+  locations?
+- Super-admin role for Dentellix staff? If yes, how audited?
+- Tenant suspension/deletion policy (soft vs hard delete)?
+- Can a single client_key be used by multiple desktop installations at one
+  clinic?
+- Can one human user belong to multiple tenants?
+
+
+--------------------------------------------------------------------------------
+5. AUTHENTICATION & AUTHORIZATION
+--------------------------------------------------------------------------------
+Locked:
+- WS Auth: Bearer token in handshake header.
+- Tenant derived from JWT.
+- Desktop stores JWT encrypted in SQLite.
+
+[OPEN — ask before coding]
+- Which principals exist in v1? (Agent only / Agent + Admin / Agent + Admin
+  + Clinic Staff)?
+- Desktop config storage: settings.xml vs SQLite settings table?
+  (Recommended hybrid: XML for non-secrets, DPAPI-encrypted SQLite for
+  secrets).
+- JWT strategy: Access token lifetime? Refresh token lifetime/rotation?
+  Silent re-login with client_key+email+password?
+- Human user roles and permission matrix?
+- Credential revocation flow for lost/stolen desktop installations?
+- DXC credential entry flow (Cloud Admin UI vs CLI) once DXC model is
+  confirmed?
+
+
+--------------------------------------------------------------------------------
+6. OPENDENTAL INTEGRATION (DESKTOP SIDE)
+--------------------------------------------------------------------------------
+Locked:
+- Engines: MySQL or MariaDB.
+- Config fields: db_host, db_port, db_user, db_password, db_name, user_email,
+  user_password, client_key.
+- Extraction Chain: appointment -> patient -> patplan -> inssub -> insplan ->
+  carrier (+ provider). InsPlan1/InsPlan2 on appointment are hint filters
+  only.
+- Sync Cadence: Rolling continuous 30-minute cycle. Resumes from last acked
+  batch. Immediate catch-up cycle upon reconnect after outage.
+- Sync Scope:
+  - Appointments: Rolling window (default -7 to +30 days, configurable).
+  - Patients: Lean projection for patients referenced by appointments in
+    window (lazy backfill).
+  - Cloud Dashboard shows synced patients/appointments scoped to active
+    tenant.
+- Write-back Target: eTrans (+ etransmessagetext), keyed on TransRefNum.
+- Auto-reconnect: Exponential backoff (1s -> 60s cap) + jitter; re-auth on
+  401; run catch-up sync before WS reconnect.
+
+[OPEN — ask before coding]
+- Exact OpenDental version(s) supported?
+- Missing tables export (patient, patplan, inssub, insplan, carrier, provider,
+  eTrans, clinic, procedurelog/procedurecode) needed to finalize extractor
+  SQL.
+- AptStatus enum values meaning "eligible" for target OD version(s)?
+- Write-back behavior: Also set an eligibility verified flag in OD, or just
+  insert eTrans?
+- Clinic MySQL setup: Installer guides IT admin to create read-only user +
+  narrow eTrans write user?
+- Per-clinic config ownership (cloud-managed vs desktop config file)?
+- Send SSN to DXC? Configurable?
+- Dangling reference handling confirmed as skip + log?
+- Eligibility window default (14 vs 30 days)?
+- Local health/status endpoint allowed on 127.0.0.1?
+- Config entry UX (installer prompts, tray UI, or file-only)?
+- Multiple desktop installations per clinic coordination (leader election)?
+- Offline queue cap policy?
+- client_key rotation flow?
+
+
+--------------------------------------------------------------------------------
+7. DENTALXCHANGE INTEGRATION (DEFERRED — VOLATILE)
+--------------------------------------------------------------------------------
+NOTE: No DXC account/sandbox exists yet. ALL assumptions below live strictly
+inside app/services/dxc/ and are subject to change once sandbox access is
+granted.
+
+7.1 API Selection
+- MVP Target: Standard Eligibility API (POST /eligibility, REST/JSON,
+  https://api.dentalxchange.com, /sandbox prefix).
+- Phase 2 (Deferred): Enhanced Eligibility API (portal-based AI, MFA, high
+  complexity), Claim/Attachment/Payment/Statement APIs.
+
+7.2 Open Questions & Working Assumptions
+
+Question                | Working Assumption (Adapter-Isolated)
+------------------------+---------------------------------------------------
+DXC Account Model       | Per-tenant DXC username/password stored KMS-
+                        | encrypted in Postgres; Dentellix-level API-Key
+                        | in KMS. Entered via Cloud admin UI.
+Sync vs Async           | Assume synchronous request->271 response. Adapter
+                        | returns EligibilityResult.
+Batch Limit             | Conservative batches; confirm with DXC.
+Webhooks vs Polling     | Assume no webhooks; polling/retrieval inside
+                        | adapter.
+Rate Limits             | Default per-tenant concurrency = 1, min 1s between
+                        | requests, exponential backoff on 429/5xx.
+Idempotency             | Unknown; implement "submission in doubt" +
+                        | reconciliation task if unsupported.
+Required Fields         | Normalized packet schema (see 7.4).
+271 Response Shape      | Store raw JSON verbatim + build normalized
+                        | parsed_summary in adapter.
+Sandbox Access          | Pending. Use MockDXCAdapter for all dev/CI/tests.
+
+7.3 Working Error Code Mapping (Draft — Validate in Sandbox)
+- eligResp_75 (subscriber not found) -> FAILED_PERMANENT
+- eligResp_43 (NPI/TIN unregistered) -> FAILED_PERMANENT
+- eligResp_42 / eligResp_80 (payer down) -> RETRYABLE
+- Code 150 (not in contract) -> FAILED_PERMANENT
+- HTTP 5xx / timeout -> RETRYABLE
+- HTTP 401/403 -> AUTH_ERROR
+
+7.4 Normalized Eligibility Packet (Cloud/Desktop Schema)
+{
+  "packet_id": "uuid",
+  "tenant_id": "uuid",
+  "source_pat_num": 123,
+  "source_ins_sub_num": 88,
+  "ordinal": 1,
+  "patient": { "first_name": "", "last_name": "", "dob": "", "gender": "",
+               "relationship": "" },
+  "subscriber": { "first_name": "", "last_name": "", "member_id": "",
+                  "dob": "" },
+  "plan": { "group_number": "", "plan_type": "" },
+  "payer": { "name": "", "payer_id_code": "" },
+  "provider": { "npi": "", "tax_id": "", "first_name": "", "last_name": "",
+                "type": "" },
+  "appointment_refs": [ { "source_apt_num": 41, "apt_datetime": "" } ]
+}
+
+7.5 Adapter Interface
+class DXCAdapter(Protocol):
+    async def submit_eligibility(self, creds: DXCCredentials,
+                                 packet: EligibilityPacket) -> EligibilityResult: ...
+
+- Switch via env: DENTELLIX_DXC_MODE=mock|real.
+- MockDXCAdapter: Deterministic responses (member_id == "FAIL" ->
+  SUBSCRIBER_NOT_FOUND; else ELIGIBLE + canned 271).
+- RealDXCAdapter: Raises NotImplementedError until sandbox verification.
+
+
+--------------------------------------------------------------------------------
+8. DATA MODEL (CLOUD POSTGRES)
+--------------------------------------------------------------------------------
+Tables & Entities:
+- tenant
+- user
+- agent (desktop installation, client_key hash, last_seen)
+- command (id, tenant_id, type, params, status, timestamps, error)
+- batch (batch_id, command_id, tenant_id, cursor, checksum, received_at,
+  row_count)
+- sync_cycle (cycle_id, tenant_id, agent_id, counts, timestamps)
+- patient (tenant_id, source_pat_num, lean demographics)
+- appointment (tenant_id, source_apt_num, source_pat_num, datetime, status,
+  prov, clinic)
+- subscriber (tenant_id, source_ins_sub_num, deduped)
+- plan (tenant_id, source_plan_num)
+- carrier (tenant_id, source_carrier_num)
+- eligibility_request (id, tenant_id, batch_id, packet_id, source_pat_num,
+  source_ins_sub_num, ordinal, status, transaction_id, sync_id, raw_packet
+  jsonb, timestamps)
+- eligibility_response (id, tenant_id, eligibility_request_id, raw_jsonb,
+  parsed_summary jsonb, dxc_status, error_code, error_message, received_at)
+- audit_log (tenant_id, agent_id, actor, action, entity, entity_id, ts,
+  request_id) — Append-only; revoke UPDATE/DELETE from app role.
+
+Rules:
+- UUIDs for entity IDs; source_* bigint for OpenDental natural keys.
+- All timestamps timestamptz UTC.
+- Subscribers deduped by (tenant_id, source_ins_sub_num).
+
+[OPEN — ask before coding]
+- Separate normalized tables (patient/subscriber/plan/carrier) vs embedded
+  jsonb?
+- Retention policy for eligibility_response / raw 271 payloads / audit logs?
+  (HIPAA 6 years?)
+- Soft vs hard delete policy?
+- Confirm initial command types (ELIGIBILITY_EXTRACT, SYNC_NOW,
+  PATIENT_EXTRACT, WRITEBACK_RESULT)?
+- Overwrite appointments in place vs keep history?
+
+
+--------------------------------------------------------------------------------
+9. API & PROTOCOL CONTRACT
+--------------------------------------------------------------------------------
+Locked Endpoints:
+- POST /api/v1/tenants/{tenant_id}/commands
+- GET  /api/v1/tenants/{tenant_id}/commands?status=PENDING&since=<cursor>
+- POST /api/v1/tenants/{tenant_id}/eligibility-batches
+       -> {batch_id, command_id, cursor, checksum, packets[]}
+       -> 200 {accepted, batch_id, duplicate}
+- POST /api/v1/tenants/{tenant_id}/sync-batches
+       -> {cycle_id, batch_id, patients[], appointments[]}
+- GET  /api/v1/tenants/{tenant_id}/eligibility-results?since=<cursor>&status=READY
+- POST /api/v1/tenants/{tenant_id}/writeback-confirmations
+- WS   /ws/agent (Bearer auth header)
+- Batch cap: 50 packets / <= 1 MB.
+- Standard error envelope: {error: {code, message, details, request_id}}.
+
+[OPEN — ask before coding]
+- URL versioning strategy (path only vs header)?
+- Exact response body schemas for sync/eligibility batches?
+- Idempotency-Key header required in addition to body batch_id?
+- Per-tenant rate limits on endpoints?
+- GET /tenants/{id}/me endpoint needed?
+- Sync-now push to specific agent vs broadcast?
+
+
+--------------------------------------------------------------------------------
+10. DENTELLIX DESKTOP OPERATIONS & PACKAGING
+--------------------------------------------------------------------------------
+Locked:
+- Bundled and distributed as a Windows .exe installer built with NSIS.
+- NSIS installer is responsible for:
+  * Deploying the Dentellix Desktop runtime to the target Windows machine.
+  * Registering Dentellix Desktop as a Windows service / background process.
+  * Prompting for or reading the required configuration fields:
+    db_host, db_port, db_user, db_password, db_name, user_email,
+    user_password, client_key.
+- Windows background service, Python 3.12 + aiomysql + SQLModel +
+  SQLCipher (sqlcipher3) WAL-mode SQLite.
+- Auto-reconnect with exponential backoff + jitter; catch-up sync before WS
+  reconnect.
+
+[OPEN — ask before coding]
+- Windows service wrapper (NSSM, WinSW, pywin32)?
+- Python packaging (PyInstaller onefile/onedir, or require Python)?
+- Auto-update mechanism and Windows code-signing cert?
+- Logging location/rotation/upload for support?
+- Crash reporting needed?
+- Tray icon / settings UI vs file-only config?
+- Supported Windows versions (Win10/11, Server)?
+- Disk space caps for SQLite/logs?
+
+
+--------------------------------------------------------------------------------
+11. OBSERVABILITY & SECURITY OPS [OPEN — ask before coding]
+--------------------------------------------------------------------------------
+- Log aggregation destination (CloudWatch, Loki, Datadog)?
+- Metrics (Prometheus/OpenTelemetry) & Tracing needed in v1?
+- Alerting rules & on-call?
+- Secrets manager choice?
+- Backup cadence / RPO / RTO?
+- Dead-letter / manual review interface for stuck batches?
+- Penetration test / security review before go-live?
+
+
+--------------------------------------------------------------------------------
+12. TESTING & CI [OPEN — ask before coding]
+--------------------------------------------------------------------------------
+- Unit tests: pytest (confirmed).
+- Integration tests: Docker Postgres + Redis + MockDXCAdapter?
+- OpenDental sanitized test fixture dump available?
+- E2E local stack in CI?
+- CI platform (GitHub Actions, GitLab CI)?
+- Minimum coverage target?
+- Cross-tenant RLS isolation test policy (recommended mandatory)?
+
+
+--------------------------------------------------------------------------------
+13. REPOSITORY STRUCTURE & CONVENTIONS
+--------------------------------------------------------------------------------
+Proposed Monorepo Layout:
+dentellix/
+  dentellix-cloud/
+    app/
+      main.py
+      core/{config,db,security,logging,ws_manager}.py
+      api/v1/{tenants,commands,eligibility,batches,sync,results,ws}.py
+      models/{tenant,user,agent,command,batch,sync_cycle,patient,
+              appointment,subscriber,plan,carrier,eligibility_request,
+              eligibility_response,audit_log}.py
+      schemas/
+      services/
+        dxc/{base.py,mock.py,real.py}
+      workers/{eligibility.py,reaper.py}
+    alembic/
+    tests/
+    docker-compose.yml
+    pyproject.toml
+  dentellix-desktop/
+    dentellix_agent/
+      main.py
+      config.py
+      opendental/{extractor.py,queries.py}
+      staging/{db.py,models.py}
+      transport/{https_client.py,ws_client.py}
+      sync/{cycle.py,eligibility.py,writeback.py}
+      win_service.py
+    installer/   # NSIS scripts
+      installer.nsi
+      ...
+    tests/
+    pyproject.toml
+  docs/
+    CLAUDE.txt
+    ARCHITECTURE.md
+    API_CONTRACT.md
+    dxc-openapi/   # to be populated from sandbox
+
+Coding Rules:
+- Before coding: If a feature touches an [OPEN] item, STOP and ask.
+- RLS: Every tenant-scoped query MUST use the RLS context helper
+  (SET LOCAL app.tenant_id).
+- No PHI in logs.
+- No PHI over WS.
+- Idempotent writes everywhere.
+- Timestamps in UTC (timestamptz).
+- UUIDs for entity IDs; source_* bigint for OpenDental IDs.
+- Every new table requires: migration + RLS policy + cross-tenant isolation
+  test.
+- Python version: 3.12 (locked).
+- Naming Convention: ALL identifiers use snake_case — database column names,
+  JSON request/response keys (both Desktop↔Cloud and Cloud↔DXC adapter
+  schemas), Python model field names, and URL path segments. camelCase is
+  prohibited in Dentellix-controlled schemas. Examples: created_at,
+  updated_at, expires_at, tenant_id, batch_id, source_pat_num.
+  OpenDental column aliases in SQL CASE expressions also use snake_case
+  where Dentellix controls the alias.
+- [OPEN — ask before coding] Package manager (uv/poetry), linter/formatter
+  (ruff/mypy), commit style, docstring style.
+
+================================================================================
+END OF CONSTITUTION
+================================================================================

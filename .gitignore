@@ -227,3 +227,6 @@ settings.xml
 data/
 logs/
 config/settings.json
+
+# Editor settings
+.vscode/

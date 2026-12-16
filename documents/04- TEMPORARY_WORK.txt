@@ -1,0 +1,42 @@
+TEMPORARY WORK — TEST ONLY
+==========================
+Date added: 2026-12-16
+
+These files exist solely for local UI/API testing and must NOT ship to production.
+
+Files
+-----
+dentellix-desktop/web/bottle_app.py
+  - Bottle test server with 4 routes:
+      GET /                  → serves static/index.html
+      GET /assets/<filename> → serves static/assets/
+      GET /api/patients      → paginated mock patients JSON
+      GET /get/appointments  → REAL appointments from the MySQL db in the SQLite `settings`
+                               row (?after=AptNum cursor, page_size 50; response has
+                               "source" = host:port/db and "next_after")
+  - Run:  python -m web.bottle_app [port]   (default port 5050; run from dentellix-desktop/)
+
+dentellix-desktop/static/index.html
+  - Refactored onto chota.min.css with a small custom <style> block.
+  - Nav menu switches the view between paginated Patients and paginated Appointments
+    (view is kept in the URL hash: #patients / #appointments).
+  - Patients view: GET /api/patients?page=N (mock data), Prev/Next by page number.
+  - Appointments view: GET /get/appointments?after=AptNum (REAL data), Prev/Next via a
+    cursor history stack, because the API only supports forward keyset pagination.
+  - The <script> block drives both views; the whole file is temporary and tied to the
+    test server, so it is not just the <script> block that is temporary.
+
+Why mock data in /api/patients
+-------------------------------
+get_patients() (db/repositories/opendental_repo.py) requires a live aiomysql.Connection.
+The test route uses random.Random(page) with the same ODPatient schema so pagination and
+the UI can be exercised without spinning up MySQL.
+
+To wire real data: replace _mock_patients() body in bottle_app.py with an asyncio.run()
+call that opens an aiomysql connection from loaded AgentSettings and calls get_patients().
+
+Removal checklist
+-----------------
+[ ] Delete dentellix-desktop/web/bottle_app.py
+[ ] Revert dentellix-desktop/static/index.html (refactored layout, nav menu and <script>; restore from the pre-refactor version)
+[ ] Delete this file

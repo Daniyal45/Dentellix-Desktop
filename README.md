@@ -37,7 +37,7 @@ The project is in early development.
 
 ### Python packages
 
-Versions are pinned in [requirements.txt](requirements.txt).
+Versions are pinned in [requirements.txt](dentellix-desktop/requirements.txt).
 
 | Package | Version | Used for |
 | --- | --- | --- |
@@ -51,6 +51,8 @@ Versions are pinned in [requirements.txt](requirements.txt).
 | xhtml2pdf | 0.2.29 | PDF reports (planned) |
 
 ### Project layout
+
+Design documents are in [documents/](documents/). The application is in [dentellix-desktop/](dentellix-desktop/):
 
 ```
 main.py            Entry point and startup sequence
@@ -69,11 +71,11 @@ tests/             Unit tests
 
 Run these in PowerShell.
 
-1. Clone the repository and open the project folder:
+1. Clone the repository and open the application folder. All later commands run from here:
 
    ```powershell
    git clone https://github.com/Daniyal45/Dentellix-Desktop.git
-   cd Dentellix-Desktop
+   cd Dentellix-Desktop\dentellix-desktop
    ```
 
 2. Create and activate a virtual environment:
