@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Dentellix local runtime data and configuration (generated on first startup)
+settings.xml
+data/
+logs/
+config/settings.json

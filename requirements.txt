@@ -1,0 +1,9 @@
+# Locked stack (Docs/02- CLIENT_APP.md §2). Python 3.12.
+bottle==0.13.5
+sqlmodel==0.0.50
+aiomysql==0.3.2
+xhtml2pdf==0.2.29
+websockets==17.4
+httpx==0.29.0
+cryptography==51.0.1
+sqlcipher3==0.6.5

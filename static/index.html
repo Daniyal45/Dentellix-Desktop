@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/assets/chota.min.css">
+  <title>Dentellix Desktop</title>
+  <style>
+    body { background: #f5f8fa; }
+    .nav { background: var(--bg-color); border-bottom: 1px solid var(--color-lightGrey); }
+    .nav a.active { box-shadow: inset 0 -2px 0 var(--color-primary); }
+    main { margin-top: 2.5rem; }
+    .card { padding: 2rem 2.5rem; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--color-lightGrey); border-radius: 4px; }
+    table.striped { margin: 0; }
+    .pager { margin-top: 2rem; }
+  </style>
+</head>
+
+<body>
+
+  <nav class="nav">
+    <span class="brand">Dentellix Desktop</span>
+    <div class="nav-right">
+      <a href="#patients" data-view="patients">Patients</a>
+      <a href="#appointments" data-view="appointments">Appointments</a>
+    </div>
+  </nav>
+
+  <main class="container">
+    <section class="card">
+      <header class="is-vertical-align">
+        <div class="col">
+          <h2 id="title"></h2>
+          <p id="status" class="text-grey">Loading…</p>
+        </div>
+        <span id="page-label" class="tag is-large"></span>
+      </header>
+
+      <div class="table-wrap">
+        <table class="striped">
+          <thead><tr id="head"></tr></thead>
+          <tbody id="body"></tbody>
+        </table>
+      </div>
+
+      <footer class="pager is-right">
+        <button id="btn-prev" class="button outline primary" disabled>← Prev</button>
+        <button id="btn-next" class="button primary" disabled>Next →</button>
+      </footer>
+    </section>
+  </main>
+
+  <script>
+    const views = {
+      patients: {
+        title: "Patients",
+        cols: ["PatNum", "First Name", "Last Name", "Gender", "Birthdate", "SSN", "State", "Status"],
+        start: 0, // PatNum cursor
+        async load(after) {
+          const d = await getJson(`/api/patients?after=${after}`);
+          return {
+            rows: d.patients.map(p => [p.PatNum, p.FName, p.LName, p.Gender, p.Birthdate, p.SSN, p.State, p.PatientStatus]),
+            next: d.patients.length < d.page_size ? null : d.next_after,
+          };
+        },
+      },
+      appointments: {
+        title: "Appointments",
+        cols: ["AptNum", "PatNum", "Patient", "Date & Time"],
+        start: 0, // AptNum cursor
+        async load(after) {
+          const d = await getJson(`/get/appointments?after=${after}`);
+          return {
+            rows: d.appointments.map(a => [
+              a.AptNum,
+              a.PatNum,
+              [a.FName, a.LName].filter(Boolean).join(" ") || "—",
+              new Date(a.AptDateTime).toLocaleString(),
+            ]),
+            next: d.appointments.length < d.page_size ? null : d.next_after,
+          };
+        },
+      },
+    };
+
+    const $ = id => document.getElementById(id);
+    const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text ?? "" });
+    let view, cursor, history = [], seq = 0;
+
+    async function getJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function fetchPage() {
+      const id = ++seq; // drop responses from superseded requests
+      $("status").textContent = "Loading…";
+      $("btn-prev").disabled = $("btn-next").disabled = true;
+      try {
+        const { rows, next } = await view.load(cursor);
+        if (id !== seq) return;
+        const page = history.length + 1;
+        $("body").replaceChildren(...rows.map(r => {
+          const tr = document.createElement("tr");
+          tr.append(...r.map(v => el("td", v)));
+          return tr;
+        }));
+        $("page-label").textContent = `Page ${page}`;
+        $("status").textContent = `${rows.length} records on this page`;
+        $("btn-prev").disabled = history.length === 0;
+        $("btn-next").disabled = next == null;
+        $("btn-next").onclick = () => { history.push(cursor); cursor = next; fetchPage(); };
+        $("btn-prev").onclick = () => { cursor = history.pop(); fetchPage(); };
+      } catch (err) {
+        if (id === seq) $("status").textContent = `Error: ${err.message}`;
+      }
+    }
+
+    function select(name) {
+      view = views[name] ?? views.patients;
+      cursor = view.start;
+      history = [];
+      document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.view === (views[name] ? name : "patients")));
+      $("title").textContent = view.title;
+      $("head").replaceChildren(...view.cols.map(c => el("th", c)));
+      fetchPage();
+    }
+
+    window.addEventListener("hashchange", () => select(location.hash.slice(1)));
+    select(location.hash.slice(1));
+  </script>
+</body>
+
+</html>
