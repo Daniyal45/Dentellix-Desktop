@@ -13,36 +13,39 @@ def discard_chunk(idempotency_key: str) -> bool:
     """Delete a not-yet-sent chunk whose date no longer has appointments."""
     with get_sqlite_session() as session:
         chunk = session.exec(
-            select(EligibilityChunk).where(EligibilityChunk.idempotency_key == idempotency_key)
+            select(EligibilityChunk).where(EligibilityChunk.IdempotencyKey == idempotency_key)
         ).first()
-        if chunk is None or chunk.status != ChunkStatus.UNPROCESSED:
+        if chunk is None or chunk.Status != ChunkStatus.UNPROCESSED:
             return False
         session.delete(chunk)
         session.commit()
         return True
 
 
-def stage_chunk(idempotency_key: str, payload_json: str) -> tuple[int, StageResult]:
+def stage_chunk(idempotency_key: str, payload_json: str, client_id: str) -> tuple[int | None, StageResult]:
     """Insert or update the chunk for a key. Only UNPROCESSED chunks may be overwritten.
 
     "stale": the chunk was already submitted but OpenDental data changed since; left untouched.
     """
     with get_sqlite_session() as session:
         chunk = session.exec(
-            select(EligibilityChunk).where(EligibilityChunk.idempotency_key == idempotency_key)
+            select(EligibilityChunk).where(EligibilityChunk.IdempotencyKey == idempotency_key)
         ).first()
         if chunk is None:
-            chunk = EligibilityChunk(idempotency_key=idempotency_key, payload_json=payload_json)
+            chunk = EligibilityChunk(IdempotencyKey=idempotency_key, PayloadJson=payload_json, ClientId=client_id)
             result: StageResult = "created"
-        elif chunk.payload_json == payload_json:
-            return chunk.id, "unchanged"
-        elif chunk.status != ChunkStatus.UNPROCESSED:
-            return chunk.id, "stale"
+        elif chunk.PayloadJson == payload_json and (
+            chunk.ClientId == client_id or chunk.Status != ChunkStatus.UNPROCESSED
+        ):
+            return chunk.Id, "unchanged"
+        elif chunk.Status != ChunkStatus.UNPROCESSED:
+            return chunk.Id, "stale"
         else:
-            chunk.payload_json = payload_json
-            chunk.updated_at = utcnow()
+            chunk.PayloadJson = payload_json
+            chunk.ClientId = client_id
+            chunk.UpdatedAt = utcnow()
             result = "refreshed"
         session.add(chunk)
         session.commit()
         session.refresh(chunk)
-        return chunk.id, result
+        return chunk.Id, result

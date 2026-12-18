@@ -36,11 +36,14 @@ ENCRYPTION_KEY = os.environ.get("DXAGENT_ENCRYPTION_KEY", "urta.T33tar_")
 class Settings:
     extract_interval_seconds: int = 900
     lookahead_days: int = 3  # shortcut: placeholder window until eligibility criteria are decided
+    mirror_interval_seconds: int = 1800  # from the end of one OpenDental copy cycle to the next
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
         if not isinstance(self.extract_interval_seconds, int) or self.extract_interval_seconds <= 0:
             raise ValueError("extract_interval_seconds must be a positive integer")
+        if not isinstance(self.mirror_interval_seconds, int) or self.mirror_interval_seconds <= 0:
+            raise ValueError("mirror_interval_seconds must be a positive integer")
         if not isinstance(self.lookahead_days, int) or self.lookahead_days < 0:
             raise ValueError("lookahead_days must be a non-negative integer")
 

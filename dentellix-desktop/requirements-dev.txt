@@ -1,0 +1,2 @@
+# Development tools only; not needed to run or package the app. Install after requirements.txt.
+pyflakes==4.1.0

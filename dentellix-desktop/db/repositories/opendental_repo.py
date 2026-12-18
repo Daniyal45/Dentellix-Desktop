@@ -1,74 +1,175 @@
-"""Read access to the OpenDental database. Payload keys mirror OpenDental column names."""
+"""Read access to the OpenDental database. Payload keys mirror OpenDental column names.
+
+OpenDental uses MyISAM: every SELECT blocks its writers, so reads are short primary-key pages.
+"""
 import logging
-from datetime import date, timedelta
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from enum import Enum
 
 import aiomysql
+from sqlalchemy import Date
 
-from db.models import ODAppointment, ODPatient
+from db.models import (
+    ODAppointment, ODCarrier, ODClinic, ODGender, ODInsFilingCode, ODInsFilingCodeSubtype, ODInsPlan,
+    ODInsSub, ODMirrorBase, ODOrdinal, ODPatient, ODPatientStatus, ODPatPlan, ODProvider, ODRelationship,
+)
 
 log = logging.getLogger(__name__)
 
 PAGE_SIZE = 50
-
-_GET_PATIENTS_SQL = """
-    SELECT
-        PatNum, FName, LName, SSN, State,
-        CASE
-            WHEN Gender = 0 THEN 'Male'
-            WHEN Gender = 1 THEN 'Female'
-            ELSE 'Unknown'
-        END AS Gender,
-        Birthdate,
-        CASE
-            WHEN PatStatus = 0 THEN 'Patient'
-            WHEN PatStatus = 1 THEN 'NonPatient'
-            WHEN PatStatus = 2 THEN 'Inactive'
-            WHEN PatStatus = 3 THEN 'Archived'
-            WHEN PatStatus = 4 THEN 'Deleted'
-            WHEN PatStatus = 5 THEN 'Deceased'
-            WHEN PatStatus = 6 THEN 'Prospective'
-            ELSE 'Unknown'
-        END AS PatientStatus
-    FROM patient
-    WHERE PatNum > %s
-    ORDER BY PatNum
-    LIMIT %s
-"""
+WINDOW = 2000  # rows per sync query; lower it if a clinic's agent.log shows slow OpenDental queries
 
 
-async def get_patients(
-    conn: aiomysql.Connection,
-    after_patnum: int = 0,
-) -> list[ODPatient]:
-    """Fetch one page of patients after `after_patnum` (pass last row's PatNum to paginate)."""
-    async with conn.cursor(aiomysql.DictCursor) as cursor:
-        await cursor.execute(_GET_PATIENTS_SQL, (after_patnum, PAGE_SIZE))
-        rows = await cursor.fetchall()
-    log.debug("get_patients after=%d returned %d rows", after_patnum, len(rows))
-    return [ODPatient(**row) for row in rows]
+def _case(column: str, enum: type[Enum], first: int = 0) -> str:
+    """Map OpenDental codes first, first+1, ... to the enum's values in order; the last member is the ELSE."""
+    *known, other = enum
+    whens = " ".join(f"WHEN {column} = {code} THEN '{m.value}'" for code, m in enumerate(known, first))
+    return f"CASE {whens} ELSE '{other.value}' END"
 
 
-# Keyset pagination on the PK: no OFFSET scan, and the join is a PK lookup per row.
-_GET_APPOINTMENTS_SQL = """
-    SELECT ap.AptNum, ap.PatNum, pt.FName, pt.LName, ap.AptDateTime
-    FROM appointment AS ap
-    LEFT JOIN patient AS pt ON pt.PatNum = ap.PatNum
-    WHERE ap.AptNum > %s
-    ORDER BY ap.AptNum
-    LIMIT %s
-"""
+@dataclass(frozen=True)
+class ODTable:
+    """An OpenDental table and the model whose fields are the only columns read from it."""
+
+    name: str
+    model: type[ODMirrorBase]
+    changed: tuple[str, ...] = ()  # columns that move when a row changes; empty = read every row each cycle
+    exprs: dict[str, str] = field(default_factory=dict)  # field -> SQL, where the raw value needs mapping
+    sources: dict[str, str] = field(default_factory=dict)  # field -> OpenDental column, where names differ
+
+    @property
+    def pk(self) -> str:
+        return self.model.__table__.primary_key.columns[0].name
+
+    @property
+    def columns(self) -> list[str]:
+        return [c.name for c in self.model.__table__.columns if c.name not in ODMirrorBase.model_fields]
+
+    @property
+    def source_columns(self) -> set[str]:
+        return {self.sources.get(c, c) for c in self.columns}
+
+    @property
+    def select(self) -> str:
+        return "SELECT " + ", ".join(f"{self.exprs.get(c, c)} AS {c}" for c in self.columns) + f" FROM {self.name}"
+
+    @property
+    def changed_filter(self) -> str:
+        # DATE(): a day-level column compared with a time of day would miss rows entered later that day.
+        return " OR ".join(
+            f"{c} >= DATE(%(since)s)" if isinstance(self.model.__table__.columns[c].type, Date)
+            else f"{c} >= %(since)s"
+            for c in self.changed
+        )
 
 
-async def get_appointments(
-    conn: aiomysql.Connection,
-    after_aptnum: int = 0,
-) -> list[ODAppointment]:
-    """Fetch one page of appointments after `after_aptnum` (pass last row's AptNum to paginate)."""
-    async with conn.cursor(aiomysql.DictCursor) as cursor:
-        await cursor.execute(_GET_APPOINTMENTS_SQL, (after_aptnum, PAGE_SIZE))
-        rows = await cursor.fetchall()
-    log.debug("get_appointments after=%d returned %d rows", after_aptnum, len(rows))
-    return [ODAppointment(**row) for row in rows]
+PATIENT = ODTable(
+    "patient", ODPatient, ("DateTStamp",),
+    exprs={"Gender": _case("Gender", ODGender), "PatientStatus": _case("PatStatus", ODPatientStatus)},
+    sources={"PatientStatus": "PatStatus"},
+)
+APPOINTMENT = ODTable("appointment", ODAppointment, ("DateTStamp",))
+PROVIDER = ODTable("provider", ODProvider, ("DateTStamp",))
+PATPLAN = ODTable(
+    "patplan", ODPatPlan, ("SecDateTEdit", "SecDateTEntry"),
+    exprs={"Relationship": _case("Relationship", ODRelationship), "Ordinal": _case("Ordinal", ODOrdinal, first=1)},
+)
+CARRIER = ODTable("carrier", ODCarrier, ("SecDateTEdit", "SecDateEntry"))
+INSSUB = ODTable("inssub", ODInsSub, ("SecDateTEdit", "SecDateEntry"))
+INSPLAN = ODTable("insplan", ODInsPlan, ("SecDateTEdit", "SecDateEntry"))
+CLINIC = ODTable("clinic", ODClinic)
+INSFILINGCODE = ODTable("insfilingcode", ODInsFilingCode)
+INSFILINGCODESUBTYPE = ODTable("insfilingcodesubtype", ODInsFilingCodeSubtype)
+
+OD_TABLES = (
+    PATIENT, APPOINTMENT, PROVIDER, PATPLAN, CARRIER, INSSUB, INSPLAN, CLINIC, INSFILINGCODE, INSFILINGCODESUBTYPE,
+)
+
+
+async def _fetch_all(
+    conn: aiomysql.Connection, sql: str, params=None, cursor_class: type[aiomysql.Cursor] = aiomysql.DictCursor,
+):
+    async with conn.cursor(cursor_class) as cursor:
+        await cursor.execute(sql, params)
+        return await cursor.fetchall()
+
+
+async def server_now(conn: aiomysql.Connection) -> datetime:
+    [(now,)] = await _fetch_all(conn, "SELECT NOW()", cursor_class=aiomysql.Cursor)
+    return now
+
+
+async def missing_columns(conn: aiomysql.Connection) -> dict[str, list[str]]:
+    """OpenDental columns the models need but this database lacks, by table. MySQL names ignore case."""
+    rows = await _fetch_all(
+        conn,
+        "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS"
+        f" WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ({', '.join(['%s'] * len(OD_TABLES))})",
+        [t.name for t in OD_TABLES],
+        aiomysql.Cursor,
+    )
+    have = {(table.lower(), column.lower()) for table, column in rows}
+    missing = {t.name: sorted(c for c in t.source_columns if (t.name, c.lower()) not in have) for t in OD_TABLES}
+    return {name: columns for name, columns in missing.items() if columns}
+
+
+async def fetch_keys(conn: aiomysql.Connection, t: ODTable, after: int) -> list[int]:
+    """The next WINDOW primary keys after `after`. Reads only the primary-key index."""
+    rows = await _fetch_all(
+        conn, f"SELECT {t.pk} FROM {t.name} WHERE {t.pk} > %s ORDER BY {t.pk} LIMIT %s", (after, WINDOW),
+        aiomysql.Cursor,
+    )
+    return [pk for (pk,) in rows]
+
+
+async def fetch_window(
+    conn: aiomysql.Connection, t: ODTable, lo: int, hi: int, since: datetime | None,
+) -> list[dict]:
+    """Rows with lo < key <= hi, only those changed since `since` when it is given."""
+    sql = f"{t.select} WHERE {t.pk} > %(lo)s AND {t.pk} <= %(hi)s"
+    if since is not None:
+        sql += f" AND ({t.changed_filter})"
+    return await _fetch_all(conn, sql, {"lo": lo, "hi": hi, "since": since})
+
+
+async def _get_page(conn: aiomysql.Connection, t: ODTable, after: int) -> list:
+    """One validated page of rows after key `after` (pass the last row's key to paginate)."""
+    rows = await _fetch_all(conn, f"{t.select} WHERE {t.pk} > %s ORDER BY {t.pk} LIMIT %s", (after, PAGE_SIZE))
+    log.debug("page table=%s after=%d rows=%d", t.name, after, len(rows))
+    return [t.model.model_validate(row) for row in rows]
+
+
+async def get_patients(conn: aiomysql.Connection, after_patnum: int = 0) -> list[ODPatient]:
+    return await _get_page(conn, PATIENT, after_patnum)
+
+
+async def get_clinics(conn: aiomysql.Connection, after_clinicnum: int = 0) -> list[ODClinic]:
+    return await _get_page(conn, CLINIC, after_clinicnum)
+
+
+async def get_appointments(conn: aiomysql.Connection, after_aptnum: int = 0) -> list[ODAppointment]:
+    return await _get_page(conn, APPOINTMENT, after_aptnum)
+
+
+async def get_patplans(conn: aiomysql.Connection, after_patplannum: int = 0) -> list[ODPatPlan]:
+    return await _get_page(conn, PATPLAN, after_patplannum)
+
+
+async def get_carriers(conn: aiomysql.Connection, after_carriernum: int = 0) -> list[ODCarrier]:
+    return await _get_page(conn, CARRIER, after_carriernum)
+
+
+async def get_providers(conn: aiomysql.Connection, after_provnum: int = 0) -> list[ODProvider]:
+    return await _get_page(conn, PROVIDER, after_provnum)
+
+
+async def get_inssubs(conn: aiomysql.Connection, after_inssubnum: int = 0) -> list[ODInsSub]:
+    return await _get_page(conn, INSSUB, after_inssubnum)
+
+
+async def get_insplans(conn: aiomysql.Connection, after_plannum: int = 0) -> list[ODInsPlan]:
+    return await _get_page(conn, INSPLAN, after_plannum)
 
 
 # Enum values: OpenDental ApptStatus 1 = Scheduled, ProcStat 6 = Deleted, Relat in order from 0.
@@ -144,7 +245,7 @@ async def fetch_appointments(conn: aiomysql.Connection, first: date, last: date)
             "CarrierName": p["CarrierName"],
             "ElectID": p["ElectID"],
             "Relationship": _RELATIONSHIPS[relat] if 0 <= relat < len(_RELATIONSHIPS) else "Unknown",
-            "subscriber": _person(p),
+            "Subscriber": _person(p),
         })
     procedures: dict[int, list[dict]] = {}
     for p in procedure_rows:
@@ -156,14 +257,14 @@ async def fetch_appointments(conn: aiomysql.Connection, first: date, last: date)
             "AptNum": r["AptNum"],
             "AptDateTime": r["AptDateTime"].isoformat(),
             "AptStatus": r["AptStatus"],
-            "patient": _person(r),
-            "provider": {
+            "Patient": _person(r),
+            "Provider": {
                 "ProvNum": r["ProvNum"],
                 "FName": r["ProvFName"],
                 "LName": r["ProvLName"],
                 "NPI": r["NationalProvID"],
             },
-            "plans": plans.get(r["PatNum"], []),
-            "procedures": procedures.get(r["AptNum"], []),
+            "Plans": plans.get(r["PatNum"], []),
+            "Procedures": procedures.get(r["AptNum"], []),
         })
     return by_day

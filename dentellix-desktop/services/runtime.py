@@ -7,11 +7,13 @@ from security.settings_manager import AgentSettings
 
 @dataclass(frozen=True)
 class RuntimeContext:
-    """Decrypted configuration and current cloud token for application services."""
+    """Decrypted configuration and, if logged in, the cloud token for application services."""
 
     settings: AgentSettings
-    token: str = field(repr=False)
-    token_expires_at: datetime
+    # All three are None when the cloud login failed.
+    token: str | None = field(repr=False)
+    token_expires_at: datetime | None
+    client_id: str | None  # issued by Dentellix cloud on login
 
 
 _context: RuntimeContext | None = None

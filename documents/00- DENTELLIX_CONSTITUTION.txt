@@ -2,9 +2,12 @@
 DENTELLIX SYSTEM CONSTITUTION (CLAUDE.txt)
 ================================================================================
 Project: Dentellix
-Document Version: 0.4
+Document Version: 0.6
 Status: Living Document (Volatile Section: 7 - DentalXChange Integration)
-Last Updated: 2026-12-16
+Last Updated: 2026-12-18
+Change in 0.6: PascalCase naming is now a Hard Invariant (Section 2, item 17).
+Change in 0.5: Naming convention switched from snake_case to PascalCase for
+all database columns, model fields and JSON keys (see Section 13).
 
 NOTICE TO CODING AGENT:
 This is the single source of truth for the Dentellix codebase. Every code
@@ -64,7 +67,7 @@ clarification before writing code that depends on them.
 
 5.  Tenant Isolation via Postgres RLS:
     - Every tenant-scoped table MUST have Row-Level Security (RLS) enabled
-      (USING (tenant_id = current_setting('app.tenant_id')::uuid)).
+      (USING ("TenantId" = current_setting('app.tenant_id')::uuid)).
     - Prefer FORCE ROW LEVEL SECURITY.
     - FastAPI session dependency MUST execute SET LOCAL app.tenant_id = ...
       per transaction.
@@ -72,12 +75,12 @@ clarification before writing code that depends on them.
     - BYPASSRLS service role is strictly reserved for migrations/admin/
       provisioning.
     - Tenant is ALWAYS derived from the authenticated JWT session; NEVER accept
-      tenant_id from client request body/query params.
+      TenantId from client request body/query params.
 
 6.  End-to-End Idempotency:
-    - Desktop -> Cloud: Desktop generates UUIDs (batch_id, packet_id,
-      cycle_id). Cloud rejects duplicate batch_id with 200
-      {accepted: true, duplicate: true} without re-applying.
+    - Desktop -> Cloud: Desktop generates UUIDs (BatchId, PacketId,
+      CycleId). Cloud rejects duplicate BatchId with 200
+      {Accepted: true, Duplicate: true} without re-applying.
     - Cloud -> DXC: Handled inside DXC adapter (assume idempotency or
       "submission in doubt" state).
     - Desktop Write-back -> OpenDental: Keyed on TransRefNum / eligibility
@@ -90,8 +93,8 @@ clarification before writing code that depends on them.
 8.  PHI/HIPAA Baseline:
     - TLS in transit, encryption at rest (Postgres at rest + SQLCipher
       page-level AES-256 for desktop SQLite via sqlcipher3).
-    - Audit log on every PHI read/write (tenant_id, agent_id, actor, action,
-      entity, entity_id, timestamp, request_id).
+    - Audit log on every PHI read/write (TenantId, AgentId, Actor, Action,
+      Entity, EntityId, Timestamp, RequestId).
     - NO PHI in logs (redact SSN, subscriber IDs, full names, DOB from all log
       lines/errors).
 
@@ -110,8 +113,8 @@ clarification before writing code that depends on them.
 
 11. Natural Keys:
     Preserve OpenDental natural keys (PatNum, AptNum, PatPlanNum, InsSubNum,
-    PlanNum, CarrierNum, ProvNum, ClinicNum) as source_* bigint columns in
-    the cloud DB.
+    PlanNum, CarrierNum, ProvNum, ClinicNum) as Source* bigint columns in
+    the cloud DB (e.g., SourcePatNum, SourceAptNum).
 
 12. DXC Isolation Invariant:
     NO code outside app/services/dxc/ may reference DentalXChange request/
@@ -128,8 +131,8 @@ clarification before writing code that depends on them.
     installer built with NSIS. The installer is responsible for deploying
     the Dentellix Desktop runtime, registering it as a Windows service /
     background process, and capturing the required configuration fields
-    (db_host, db_port, db_user, db_password, db_name, user_email,
-    user_password, client_key) during installation or first run.
+    (DbHost, DbPort, DbUser, DbPassword, DbName, UserEmail,
+    UserPassword, ClientKey) during installation or first run.
 
 15. Encryption Library:
     All symmetric encryption in the Desktop agent MUST use
@@ -142,6 +145,13 @@ clarification before writing code that depends on them.
     async-native. Use ``aiomysql`` for OpenDental MySQL/MariaDB connections.
     Synchronous drivers (``mysql-connector-python`` etc.) are prohibited
     in async context — they block the event loop and freeze WS keepalives.
+
+17. PascalCase Naming (NON-NEGOTIABLE):
+    All database column names, model field names and JSON keys MUST be
+    PascalCase, in requests and responses alike. snake_case and camelCase
+    are prohibited there, including as fallbacks or aliases. If two components
+    disagree on a name, fix the one that is not PascalCase. Details and the
+    only exemptions are in Section 13.
 
 
 --------------------------------------------------------------------------------
@@ -174,8 +184,9 @@ clarification before writing code that depends on them.
 - Client Key Format: XXXX-XXXX-XXXX-XXXX alphanumeric
   (e.g., RT42-YM0E-OC3Z-KK4E). Provisioned in Cloud, entered by user in
   Desktop settings.
-- Desktop Login Flow: Desktop sends client_key + user_email + user_password
-  -> Cloud validates -> returns JWT -> Desktop stores JWT encrypted in SQLite.
+- Desktop Login Flow: Desktop POSTs {Email, Password, ClientKey}
+  -> Cloud validates -> returns {Token, ExpiresAt, ClientId} -> Desktop
+  stores JWT encrypted in SQLite.
 
 [OPEN — ask before coding]
 - Tenant identification in URLs: UUID, slug, or subdomain?
@@ -185,7 +196,7 @@ clarification before writing code that depends on them.
   locations?
 - Super-admin role for Dentellix staff? If yes, how audited?
 - Tenant suspension/deletion policy (soft vs hard delete)?
-- Can a single client_key be used by multiple desktop installations at one
+- Can a single ClientKey be used by multiple desktop installations at one
   clinic?
 - Can one human user belong to multiple tenants?
 
@@ -205,7 +216,7 @@ Locked:
   (Recommended hybrid: XML for non-secrets, DPAPI-encrypted SQLite for
   secrets).
 - JWT strategy: Access token lifetime? Refresh token lifetime/rotation?
-  Silent re-login with client_key+email+password?
+  Silent re-login with ClientKey+Email+Password?
 - Human user roles and permission matrix?
 - Credential revocation flow for lost/stolen desktop installations?
 - DXC credential entry flow (Cloud Admin UI vs CLI) once DXC model is
@@ -217,8 +228,8 @@ Locked:
 --------------------------------------------------------------------------------
 Locked:
 - Engines: MySQL or MariaDB.
-- Config fields: db_host, db_port, db_user, db_password, db_name, user_email,
-  user_password, client_key.
+- Config fields: DbHost, DbPort, DbUser, DbPassword, DbName, UserEmail,
+  UserPassword, ClientKey.
 - Extraction Chain: appointment -> patient -> patplan -> inssub -> insplan ->
   carrier (+ provider). InsPlan1/InsPlan2 on appointment are hint filters
   only.
@@ -252,7 +263,7 @@ Locked:
 - Config entry UX (installer prompts, tray UI, or file-only)?
 - Multiple desktop installations per clinic coordination (leader election)?
 - Offline queue cap policy?
-- client_key rotation flow?
+- ClientKey rotation flow?
 
 
 --------------------------------------------------------------------------------
@@ -286,7 +297,7 @@ Idempotency             | Unknown; implement "submission in doubt" +
                         | reconciliation task if unsupported.
 Required Fields         | Normalized packet schema (see 7.4).
 271 Response Shape      | Store raw JSON verbatim + build normalized
-                        | parsed_summary in adapter.
+                        | ParsedSummary in adapter.
 Sandbox Access          | Pending. Use MockDXCAdapter for all dev/CI/tests.
 
 7.3 Working Error Code Mapping (Draft — Validate in Sandbox)
@@ -299,20 +310,20 @@ Sandbox Access          | Pending. Use MockDXCAdapter for all dev/CI/tests.
 
 7.4 Normalized Eligibility Packet (Cloud/Desktop Schema)
 {
-  "packet_id": "uuid",
-  "tenant_id": "uuid",
-  "source_pat_num": 123,
-  "source_ins_sub_num": 88,
-  "ordinal": 1,
-  "patient": { "first_name": "", "last_name": "", "dob": "", "gender": "",
-               "relationship": "" },
-  "subscriber": { "first_name": "", "last_name": "", "member_id": "",
-                  "dob": "" },
-  "plan": { "group_number": "", "plan_type": "" },
-  "payer": { "name": "", "payer_id_code": "" },
-  "provider": { "npi": "", "tax_id": "", "first_name": "", "last_name": "",
-                "type": "" },
-  "appointment_refs": [ { "source_apt_num": 41, "apt_datetime": "" } ]
+  "PacketId": "uuid",
+  "TenantId": "uuid",
+  "SourcePatNum": 123,
+  "SourceInsSubNum": 88,
+  "Ordinal": 1,
+  "Patient": { "FirstName": "", "LastName": "", "Dob": "", "Gender": "",
+               "Relationship": "" },
+  "Subscriber": { "FirstName": "", "LastName": "", "MemberId": "",
+                  "Dob": "" },
+  "Plan": { "GroupNumber": "", "PlanType": "" },
+  "Payer": { "Name": "", "PayerIdCode": "" },
+  "Provider": { "Npi": "", "TaxId": "", "FirstName": "", "LastName": "",
+                "Type": "" },
+  "AppointmentRefs": [ { "SourceAptNum": 41, "AptDateTime": "" } ]
 }
 
 7.5 Adapter Interface
@@ -321,7 +332,7 @@ class DXCAdapter(Protocol):
                                  packet: EligibilityPacket) -> EligibilityResult: ...
 
 - Switch via env: DENTELLIX_DXC_MODE=mock|real.
-- MockDXCAdapter: Deterministic responses (member_id == "FAIL" ->
+- MockDXCAdapter: Deterministic responses (MemberId == "FAIL" ->
   SUBSCRIBER_NOT_FOUND; else ELIGIBLE + canned 271).
 - RealDXCAdapter: Raises NotImplementedError until sandbox verification.
 
@@ -332,29 +343,32 @@ class DXCAdapter(Protocol):
 Tables & Entities:
 - tenant
 - user
-- agent (desktop installation, client_key hash, last_seen)
-- command (id, tenant_id, type, params, status, timestamps, error)
-- batch (batch_id, command_id, tenant_id, cursor, checksum, received_at,
-  row_count)
-- sync_cycle (cycle_id, tenant_id, agent_id, counts, timestamps)
-- patient (tenant_id, source_pat_num, lean demographics)
-- appointment (tenant_id, source_apt_num, source_pat_num, datetime, status,
-  prov, clinic)
-- subscriber (tenant_id, source_ins_sub_num, deduped)
-- plan (tenant_id, source_plan_num)
-- carrier (tenant_id, source_carrier_num)
-- eligibility_request (id, tenant_id, batch_id, packet_id, source_pat_num,
-  source_ins_sub_num, ordinal, status, transaction_id, sync_id, raw_packet
+- agent (desktop installation, ClientKey hash, LastSeen)
+- command (Id, TenantId, Type, Params, Status, timestamps, Error)
+- batch (BatchId, CommandId, TenantId, Cursor, Checksum, ReceivedAt,
+  RowCount)
+- sync_cycle (CycleId, TenantId, AgentId, counts, timestamps)
+- patient (TenantId, SourcePatNum, lean demographics)
+- appointment (TenantId, SourceAptNum, SourcePatNum, AptDateTime, Status,
+  ProvNum, ClinicNum)
+- subscriber (TenantId, SourceInsSubNum, deduped)
+- plan (TenantId, SourcePlanNum)
+- carrier (TenantId, SourceCarrierNum)
+- eligibility_request (Id, TenantId, BatchId, PacketId, SourcePatNum,
+  SourceInsSubNum, Ordinal, Status, TransactionId, SyncId, RawPacket
   jsonb, timestamps)
-- eligibility_response (id, tenant_id, eligibility_request_id, raw_jsonb,
-  parsed_summary jsonb, dxc_status, error_code, error_message, received_at)
-- audit_log (tenant_id, agent_id, actor, action, entity, entity_id, ts,
-  request_id) — Append-only; revoke UPDATE/DELETE from app role.
+- eligibility_response (Id, TenantId, EligibilityRequestId, RawJsonb,
+  ParsedSummary jsonb, DxcStatus, ErrorCode, ErrorMessage, ReceivedAt)
+- audit_log (TenantId, AgentId, Actor, Action, Entity, EntityId, Ts,
+  RequestId) — Append-only; revoke UPDATE/DELETE from app role.
 
 Rules:
-- UUIDs for entity IDs; source_* bigint for OpenDental natural keys.
-- All timestamps timestamptz UTC.
-- Subscribers deduped by (tenant_id, source_ins_sub_num).
+- UUIDs for entity IDs; Source* bigint for OpenDental natural keys.
+- All timestamps timestamptz UTC (CreatedAt, UpdatedAt).
+- Subscribers deduped by (TenantId, SourceInsSubNum).
+- PascalCase column names are case-sensitive in Postgres and MUST be
+  double-quoted in raw SQL ("TenantId"); unquoted identifiers fold to
+  lowercase and will not match.
 
 [OPEN — ask before coding]
 - Separate normalized tables (patient/subscriber/plan/carrier) vs embedded
@@ -374,20 +388,21 @@ Locked Endpoints:
 - POST /api/v1/tenants/{tenant_id}/commands
 - GET  /api/v1/tenants/{tenant_id}/commands?status=PENDING&since=<cursor>
 - POST /api/v1/tenants/{tenant_id}/eligibility-batches
-       -> {batch_id, command_id, cursor, checksum, packets[]}
-       -> 200 {accepted, batch_id, duplicate}
+       -> {BatchId, CommandId, Cursor, Checksum, Packets[]}
+       -> 200 {Accepted, BatchId, Duplicate}
 - POST /api/v1/tenants/{tenant_id}/sync-batches
-       -> {cycle_id, batch_id, patients[], appointments[]}
+       -> {CycleId, BatchId, Patients[], Appointments[]}
 - GET  /api/v1/tenants/{tenant_id}/eligibility-results?since=<cursor>&status=READY
 - POST /api/v1/tenants/{tenant_id}/writeback-confirmations
 - WS   /ws/agent (Bearer auth header)
 - Batch cap: 50 packets / <= 1 MB.
-- Standard error envelope: {error: {code, message, details, request_id}}.
+- Standard error envelope: {Error: {Code, Message, Details, RequestId}}.
+- URL paths and query parameters are NOT PascalCase (see Section 13).
 
 [OPEN — ask before coding]
 - URL versioning strategy (path only vs header)?
 - Exact response body schemas for sync/eligibility batches?
-- Idempotency-Key header required in addition to body batch_id?
+- Idempotency-Key header required in addition to body BatchId?
 - Per-tenant rate limits on endpoints?
 - GET /tenants/{id}/me endpoint needed?
 - Sync-now push to specific agent vs broadcast?
@@ -402,8 +417,8 @@ Locked:
   * Deploying the Dentellix Desktop runtime to the target Windows machine.
   * Registering Dentellix Desktop as a Windows service / background process.
   * Prompting for or reading the required configuration fields:
-    db_host, db_port, db_user, db_password, db_name, user_email,
-    user_password, client_key.
+    DbHost, DbPort, DbUser, DbPassword, DbName, UserEmail,
+    UserPassword, ClientKey.
 - Windows background service, Python 3.12 + aiomysql + SQLModel +
   SQLCipher (sqlcipher3) WAL-mode SQLite.
 - Auto-reconnect with exponential backoff + jitter; catch-up sync before WS
@@ -493,17 +508,31 @@ Coding Rules:
 - No PHI over WS.
 - Idempotent writes everywhere.
 - Timestamps in UTC (timestamptz).
-- UUIDs for entity IDs; source_* bigint for OpenDental IDs.
+- UUIDs for entity IDs; Source* bigint for OpenDental IDs.
 - Every new table requires: migration + RLS policy + cross-tenant isolation
   test.
 - Python version: 3.12 (locked).
-- Naming Convention: ALL identifiers use snake_case — database column names,
-  JSON request/response keys (both Desktop↔Cloud and Cloud↔DXC adapter
-  schemas), Python model field names, and URL path segments. camelCase is
-  prohibited in Dentellix-controlled schemas. Examples: created_at,
-  updated_at, expires_at, tenant_id, batch_id, source_pat_num.
-  OpenDental column aliases in SQL CASE expressions also use snake_case
-  where Dentellix controls the alias.
+- Naming Convention (Hard Invariant 17; replaced snake_case in v0.5):
+  * PascalCase for: database column names (SQLite and Postgres), Python
+    model field names (SQLModel/Pydantic), and JSON request/response keys
+    (Desktop↔Cloud, Desktop local web API, staged payloads, and Cloud↔DXC
+    adapter schemas). This matches OpenDental's own column style (PatNum,
+    AptNum, DateTStamp).
+    Examples: CreatedAt, UpdatedAt, ExpiresAt, TenantId, BatchId,
+    ClientKey, SourcePatNum.
+  * Acronyms are written as words: Id, Url, Json, Db, Npi (ClientId,
+    BaseUrl, PayloadJson). OpenDental's own column names are kept verbatim
+    (ExternalID, SubscriberID, NationalProvID).
+  * snake_case and camelCase are prohibited in those schemas.
+  * Unchanged by this rule (follow language/protocol conventions): Python
+    functions, variables, modules and non-model classes' attributes
+    (PEP 8 snake_case); table names; URL path segments and query
+    parameters; Postgres settings (app.tenant_id); WS event names
+    (command.issued); enum values.
+  * OpenDental column aliases in SQL CASE expressions use PascalCase where
+    Dentellix controls the alias.
+  * Existing local SQLite files are migrated in place at startup
+    (snake_case columns renamed to PascalCase; data preserved).
 - [OPEN — ask before coding] Package manager (uv/poetry), linter/formatter
   (ruff/mypy), commit style, docstring style.
 

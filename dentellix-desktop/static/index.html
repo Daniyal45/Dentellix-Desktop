@@ -4,90 +4,173 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="/assets/chota.min.css">
+  <link rel="stylesheet" href="/assets/w3.lite.min.css">
   <title>Dentellix Desktop</title>
   <style>
-    body { background: #f5f8fa; }
-    .nav { background: var(--bg-color); border-bottom: 1px solid var(--color-lightGrey); }
-    .nav a.active { box-shadow: inset 0 -2px 0 var(--color-primary); }
-    main { margin-top: 2.5rem; }
-    .card { padding: 2rem 2.5rem; }
-    .table-wrap { overflow-x: auto; border: 1px solid var(--color-lightGrey); border-radius: 4px; }
-    table.striped { margin: 0; }
-    .pager { margin-top: 2rem; }
+    @font-face { font-family: "Hanken Grotesk"; src: url("/assets/font/HankenGrotesk-Variable.ttf") format("truetype"); font-weight: 300 900; font-style: normal; font-display: swap; }
+    :root {
+      --ink: #10403b; --text: #24413e; --muted: #587370; --line: #dbe7e4; --primary: #0f766e; --primary-dark: #0b5f58;
+      --w3-font-family: "Hanken Grotesk", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; --w3-heading-font-family: var(--w3-font-family);
+      --w3-surface-alt: #f3f8f7; --w3-hover-bg: #e6f2f0; --w3-text-color: var(--text);
+      --side: 232px;
+    }
+    body { background: linear-gradient(160deg, #cfe8e2 0%, #e6f2f0 45%, #f4f9f8 100%) fixed; min-height: 100vh; }
+
+    /* sidebar */
+    .w3-sidebar { width: var(--side); background: rgba(186, 224, 216, .8); border-right: 1px solid rgba(15, 118, 110, .12); padding: 20px 14px; }
+    .brand { display: block; padding: 4px 0 22px; }
+    .brand img { width: 204px; height: auto; }
+    .nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; margin-bottom: 4px; border-radius: 14px; color: var(--text); font-weight: 500; text-decoration: none; cursor: pointer; transition: background .15s, box-shadow .15s; }
+    .nav-item:hover { background: rgba(255, 255, 255, .5); }
+    .nav-item[aria-current="page"] { background: #fff; color: var(--ink); font-weight: 600; box-shadow: 0 2px 8px rgba(16, 64, 59, .1); }
+    .nav-item svg { flex: none; }
+
+    /* content */
+    .w3-main { margin-left: var(--side); padding: 36px 32px 48px; max-width: 1400px; }
+    h1 { font-size: 34px; font-weight: 700; color: var(--ink); margin: 0 0 4px; }
+    .subtitle { color: var(--muted); margin: 0 0 24px; }
+    .panel { background: rgba(255, 255, 255, .78); border: 1px solid rgba(255, 255, 255, .9); box-shadow: 0 6px 24px rgba(16, 64, 59, .08); padding: 24px 28px 28px; }
+    .panel-head { display: flex; align-items: center; gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+    .tile { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: #dcebe8; color: var(--ink); flex: none; }
+    .panel-head h2 { font-size: 16px; font-weight: 600; color: var(--ink); margin: 0; }
+    .panel-head p { margin: 0; font-size: 13px; color: var(--muted); }
+    .w3-tag.page { background: #e3f1ee; color: var(--ink); font-weight: 600; padding: 4px 14px; }
+
+    /* table */
+    .w3-table { font-variant-numeric: tabular-nums; }
+    .w3-table th, .w3-table td { padding: 12px 14px; vertical-align: middle; white-space: nowrap; }
+    .w3-table th { color: var(--ink); font-weight: 600; font-size: 13px; border-bottom: 2px solid var(--line); }
+    .w3-table tbody tr:hover { background: var(--w3-hover-bg); }
+    .empty { text-align: center; color: var(--muted); padding: 32px 0; }
+
+    /* pager */
+    .pager { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
+    .btn { padding: 10px 22px; border-radius: 12px; font-weight: 600; border: 1px solid var(--primary); background: #fff; color: var(--primary); }
+    .btn.go { background: var(--primary); color: #fff; }
+    .btn.go:hover { background: var(--primary-dark); }
+    .btn:hover:not(:disabled) { box-shadow: 0 4px 12px rgba(15, 118, 110, .25); }
+
+    @media (max-width: 768px) {
+      .w3-sidebar { position: static !important; width: 100%; height: auto; border-right: 0; padding: 12px; }
+      .brand { padding-bottom: 8px; }
+      #nav { display: flex; gap: 6px; overflow-x: auto; }
+      .nav-item { margin: 0; white-space: nowrap; }
+      .w3-main { margin-left: 0; padding: 20px 14px 32px; }
+      .panel { padding: 18px 14px; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
 </head>
 
 <body>
 
-  <nav class="nav">
-    <span class="brand">Dentellix Desktop</span>
-    <div class="nav-right">
-      <a href="#patients" data-view="patients">Patients</a>
-      <a href="#appointments" data-view="appointments">Appointments</a>
-    </div>
-  </nav>
+  <aside class="w3-sidebar w3-bar-block" aria-label="Primary">
+    <a class="brand" href="#patients"><img src="/assets/logo-nav.png" alt="Dentellix Desktop" width="204" height="30"></a>
+    <nav id="nav"></nav>
+  </aside>
 
-  <main class="container">
-    <section class="card">
-      <header class="is-vertical-align">
-        <div class="col">
-          <h2 id="title"></h2>
-          <p id="status" class="text-grey">Loading…</p>
+  <main class="w3-main">
+    <h1 id="title"></h1>
+    <p id="subtitle" class="subtitle"></p>
+
+    <section class="panel w3-round-xxlarge">
+      <div class="panel-head">
+        <span id="tile" class="tile"></span>
+        <div class="w3-flex-1">
+          <h2>Records</h2>
+          <p id="status" role="status">Loading…</p>
         </div>
-        <span id="page-label" class="tag is-large"></span>
-      </header>
+        <span id="page-label" class="w3-tag page w3-round-xxlarge"></span>
+      </div>
 
-      <div class="table-wrap">
-        <table class="striped">
+      <div class="w3-responsive">
+        <table class="w3-table w3-striped">
           <thead><tr id="head"></tr></thead>
           <tbody id="body"></tbody>
         </table>
       </div>
 
-      <footer class="pager is-right">
-        <button id="btn-prev" class="button outline primary" disabled>← Prev</button>
-        <button id="btn-next" class="button primary" disabled>Next →</button>
+      <footer class="pager">
+        <button id="btn-prev" class="w3-btn btn" disabled>← Prev</button>
+        <button id="btn-next" class="w3-btn btn go" disabled>Next →</button>
       </footer>
     </section>
   </main>
 
   <script>
+    const icon = d => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    const ICONS = {
+      patients: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+      appointments: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+      inssubs: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/>',
+      insplans: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
+      providers: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>',
+      carriers: '<path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6M9 11h.01M15 11h.01"/>',
+    };
+    const yn = v => (v ? "Yes" : "No");
+    // Same forward-cursor shape as /get/appointments: ?after=<pk>, response {<key>: [...], PageSize, NextAfter}.
+    const pagedView = (meta, url, key, cols, toRow) => ({
+      ...meta, cols, start: 0,
+      async load(after) {
+        const d = await getJson(`${url}?after=${after}`);
+        return { rows: d[key].map(toRow), next: d[key].length < d.PageSize ? null : d.NextAfter };
+      },
+    });
+
     const views = {
       patients: {
-        title: "Patients",
-        cols: ["PatNum", "First Name", "Last Name", "Gender", "Birthdate", "SSN", "State", "Status"],
+        title: "Patients", nav: "Patients", desc: "Patient demographics from OpenDental.",
+        cols: ["PatNum", "First Name", "Last Name", "Gender", "Birthdate", "SSN", "State", "Zip", "Status"],
         start: 0, // PatNum cursor
         async load(after) {
           const d = await getJson(`/api/patients?after=${after}`);
           return {
-            rows: d.patients.map(p => [p.PatNum, p.FName, p.LName, p.Gender, p.Birthdate, p.SSN, p.State, p.PatientStatus]),
-            next: d.patients.length < d.page_size ? null : d.next_after,
+            rows: d.Patients.map(p => [p.PatNum, p.FName, p.LName, p.Gender, p.Birthdate, p.SSN, p.State, p.Zip, p.PatientStatus]),
+            next: d.Patients.length < d.PageSize ? null : d.NextAfter,
           };
         },
       },
       appointments: {
-        title: "Appointments",
-        cols: ["AptNum", "PatNum", "Patient", "Date & Time"],
+        title: "Appointments", nav: "Appointments", desc: "Appointments from OpenDental.",
+        cols: ["AptNum", "PatNum", "ProvNum", "Date & Time"],
         start: 0, // AptNum cursor
         async load(after) {
           const d = await getJson(`/get/appointments?after=${after}`);
           return {
-            rows: d.appointments.map(a => [
+            rows: d.Appointments.map(a => [
               a.AptNum,
               a.PatNum,
-              [a.FName, a.LName].filter(Boolean).join(" ") || "—",
-              new Date(a.AptDateTime).toLocaleString(),
+              a.ProvNum,
+              a.AptDateTime ? new Date(a.AptDateTime).toLocaleString() : "—",
             ]),
-            next: d.appointments.length < d.page_size ? null : d.next_after,
+            next: d.Appointments.length < d.PageSize ? null : d.NextAfter,
           };
         },
       },
+      inssubs: pagedView({ title: "Insurance Subscribers", nav: "Ins Subs", desc: "Insurance subscribers and their plan enrollment." },
+        "/get/inssubs", "InsSubs",
+        ["InsSubNum", "PlanNum", "Subscriber (PatNum)", "Subscriber ID", "Effective", "Term", "Release Info", "Assign Ben"],
+        s => [s.InsSubNum, s.PlanNum, s.Subscriber, s.SubscriberID, s.DateEffective, s.DateTerm, yn(s.ReleaseInfo), yn(s.AssignBen)]),
+      insplans: pagedView({ title: "Insurance Plans", nav: "Ins Plans", desc: "Insurance plans, groups and coordination rules." },
+        "/get/insplans", "InsPlans",
+        ["PlanNum", "CarrierNum", "Group #", "Group Name", "Plan Type", "COB Rule", "Month Renew", "Filing Code"],
+        p => [p.PlanNum, p.CarrierNum, p.GroupNum, p.GroupName, p.PlanType, p.CobRule, p.MonthRenew, p.FilingCode]),
+      providers: pagedView({ title: "Providers", nav: "Providers", desc: "Dentists, hygienists and other providers." },
+        "/get/providers", "Providers",
+        ["ProvNum", "Abbr", "First Name", "Last Name", "NPI", "SSN", "State License", "Specialty", "Status"],
+        p => [p.ProvNum, p.Abbr, p.FName, p.LName, p.NationalProvID, p.SSN, p.StateLicense, p.Specialty, p.ProvStatus === 0 ? "Active" : "Deleted"]),
+      carriers: pagedView({ title: "Carriers", nav: "Carriers", desc: "Insurance carriers and electronic IDs." },
+        "/get/carriers", "Carriers",
+        ["CarrierNum", "Name", "City", "State", "Zip", "Phone", "Elect ID"],
+        c => [c.CarrierNum, c.CarrierName, c.City, c.State, c.Zip, c.Phone, c.ElectID]),
     };
 
     const $ = id => document.getElementById(id);
     const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text ?? "" });
     let view, cursor, history = [], seq = 0;
+
+    $("nav").innerHTML = Object.entries(views).map(([k, v]) =>
+      `<a class="nav-item" href="#${k}" data-view="${k}">${icon(ICONS[k])}<span>${v.nav}</span></a>`).join("");
 
     async function getJson(url) {
       const res = await fetch(url);
@@ -103,11 +186,12 @@
         const { rows, next } = await view.load(cursor);
         if (id !== seq) return;
         const page = history.length + 1;
-        $("body").replaceChildren(...rows.map(r => {
+        const cell = v => el("td", v);
+        $("body").replaceChildren(...(rows.length ? rows.map(r => {
           const tr = document.createElement("tr");
-          tr.append(...r.map(v => el("td", v)));
+          tr.append(...r.map(cell));
           return tr;
-        }));
+        }) : [Object.assign(document.createElement("tr"), { innerHTML: `<td class="empty" colspan="${view.cols.length}">No records</td>` })]));
         $("page-label").textContent = `Page ${page}`;
         $("status").textContent = `${rows.length} records on this page`;
         $("btn-prev").disabled = history.length === 0;
@@ -120,12 +204,18 @@
     }
 
     function select(name) {
-      view = views[name] ?? views.patients;
+      if (!views[name]) name = "patients";
+      view = views[name];
       cursor = view.start;
       history = [];
-      document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.view === (views[name] ? name : "patients")));
+      document.querySelectorAll(".nav-item").forEach(a => {
+        if (a.dataset.view === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+      });
+      document.title = `${view.title} · Dentellix Desktop`;
       $("title").textContent = view.title;
-      $("head").replaceChildren(...view.cols.map(c => el("th", c)));
+      $("subtitle").textContent = view.desc;
+      $("tile").innerHTML = icon(ICONS[name]);
+      $("head").replaceChildren(...view.cols.map(c => Object.assign(el("th", c), { scope: "col" })));
       fetchPage();
     }
 

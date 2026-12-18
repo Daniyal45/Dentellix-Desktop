@@ -137,7 +137,7 @@ class SettingsManagerTest(unittest.TestCase):
         row = settings_repo.fetch()
         self.assertIsNotNone(row)
         assert row is not None
-        for ciphertext in (row.db_password, row.client_key, row.user_password):
+        for ciphertext in (row.DbPassword, row.ClientKey, row.UserPassword):
             self.assertNotIn("pass", ciphertext)
             self.assertNotIn("key", ciphertext)
             self.assertNotIn("acct", ciphertext)
@@ -200,20 +200,8 @@ class SettingsManagerTest(unittest.TestCase):
         self.assertEqual(settings.base_url, "http://localhost:8000")
 
     def test_unusable_stored_settings_are_replaced_by_recollecting(self) -> None:
-        # Store a row with invalid ciphertext for user_password
-        row = AgentSettingsRow(
-            db_host="127.0.0.1",
-            db_name="od",
-            db_user="root",
-            db_password=crypto.encrypt("real-pass"),
-            db_port=3306,
-            client_key=crypto.encrypt("real-key"),
-            user_email="e@e.com",
-            user_password="NOT_VALID_CIPHERTEXT",
-            base_url="http://localhost:8000",
-            updated_at=utcnow(),
-        )
-        settings_repo.upsert(row)
+        # Store a row with invalid ciphertext for UserPassword
+        settings_repo.upsert(_bad_row())
 
         plain, secrets = _input_answers()
         ask = _Prompt(plain)
@@ -224,21 +212,24 @@ class SettingsManagerTest(unittest.TestCase):
         self.assertEqual(settings_manager.load_settings(), settings)
 
     def test_bad_decrypt_raises_settings_error(self) -> None:
-        row = AgentSettingsRow(
-            db_host="127.0.0.1",
-            db_name="od",
-            db_user="root",
-            db_password=crypto.encrypt("real-pass"),
-            db_port=3306,
-            client_key=crypto.encrypt("real-key"),
-            user_email="e@e.com",
-            user_password="NOT_VALID_CIPHERTEXT",
-            base_url="http://localhost:8000",
-            updated_at=utcnow(),
-        )
-        settings_repo.upsert(row)
+        settings_repo.upsert(_bad_row())
         with self.assertRaises(SettingsError):
             settings_manager.load_settings()
+
+
+def _bad_row() -> AgentSettingsRow:
+    return AgentSettingsRow(
+        DbHost="127.0.0.1",
+        DbName="od",
+        DbUser="root",
+        DbPassword=crypto.encrypt("real-pass"),
+        DbPort=3306,
+        ClientKey=crypto.encrypt("real-key"),
+        UserEmail="e@e.com",
+        UserPassword="NOT_VALID_CIPHERTEXT",
+        BaseUrl="http://localhost:8000",
+        UpdatedAt=utcnow(),
+    )
 
 
 if __name__ == "__main__":

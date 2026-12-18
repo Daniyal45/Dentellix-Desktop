@@ -1,0 +1,193 @@
+Plan: copy OpenDental (MySQL) into local SQLite, then sync changes incrementally
+Status: implemented 2026-12-18 and checked against the local OpenDental demo database. Changes made to the plan while building:
+- Windows are found by key order (ORDER BY pk LIMIT 2000), not by adding 2000 to the last key, so random 64-bit keys work (constitution §10).
+- Every table gets a full pass every 7 days (FULL_PASS_EVERY), because timestamps cannot show a restored backup or a column newly added to a model.
+- The repositories receive client_id as an argument instead of reading the runtime context.
+- One failing table does not stop the other tables in the cycle.
+Context
+The desktop agent reads OpenDental only for the eligibility chunk extraction (fetch_appointments). We now want a local SQLite copy of the OpenDental tables that the ORM models (OD* in models.py) describe, holding only the columns those models declare. A later phase pushes this copy to Dentellix Cloud Postgres. OpenDental uses MyISAM, which has table-level locks and no transactions: every SELECT blocks OpenDental's writers until it finishes, so the sync must never run a long query. The first pass copies every row. After that, each cycle fetches only the rows changed since the last pass, using DateTStamp, SecDateTEdit and SecDateEntry.
+
+Decisions made with the user:
+
+Deletes: rows that disappear from OpenDental are soft-deleted (DeletedAt is set), so the cloud push can send deletions too.
+ODAppointment: drop FName/LName and the join to patient. Names live in the patient copy.
+Strategy
+1. Non-blocking reads: key-range windows, never a scan of the whole table
+Each window takes two queries. First SELECT pk FROM t WHERE pk > %(lo)s ORDER BY pk LIMIT WINDOW, which reads only the primary key index; the last key returned is hi. Then SELECT <cols> FROM t WHERE pk > %(lo)s AND pk <= %(hi)s [AND (<changed since>)]. A window that returns fewer than WINDOW keys is the last one.
+
+MyISAM's primary key index limits each query to at most WINDOW (2000) rows, so it holds the table read lock only briefly. That holds whether or not the timestamp columns are indexed: we don't know which ones OpenDental indexes, so we don't depend on them.
+No joins: each query locks only one table.
+The cursor is buffered (the default DictCursor), so MySQL releases the lock once the rows have been sent rather than while we process them.
+After each query, await asyncio.sleep(PAUSE_SECONDS) (0.05 s), so queued OpenDental writes can take the lock.
+The agent itself never blocks: aiomysql is async, and SQLite writes go through asyncio.to_thread, as run_extraction_loop already does.
+Lock-time check at runtime. Every OpenDental query (fetch_window, fetch_keys) is timed with time.perf_counter().
+
+The timing covers execution plus the transfer of the buffered result, which is about how long MyISAM holds the read lock.
+If a query takes longer than SLOW_QUERY_MS (200), the sync logs log.warning("slow OpenDental query table=%s kind=%s lo=%d hi=%d ms=%d", …). The line carries only the table name, the key range and the time, never PHI.
+Each pass counts its slow queries, and the end-of-pass info line includes them, e.g. mirror pass table=patient mode=incremental windows=52 upserted=13 deleted=0 slow=2 max_ms=340. Support can grep agent.log for slow= before a clinic reports that OpenDental is slow.
+The full pass and the incremental passes run the same loop. The only difference is the filter: with no since value, every row in the window comes back.
+
+2. Change detection for each table
+OpenDental table	"Changed since" filter
+patient, appointment, provider	DateTStamp >= since
+patplan	SecDateTEdit >= since OR SecDateTEntry >= since
+carrier, insplan, inssub	SecDateTEdit >= since OR SecDateEntry >= DATE(since)
+clinic, insfilingcode, insfilingcodesubtype	none: these tables are small, so every cycle fetches all their rows
+The filter SQL is built from the model, not written by hand. Each ODTable lists only the names of its change columns, e.g. changed=("SecDateTEdit", "SecDateEntry"), and the filter is generated from each field's type in the model:
+
+a field typed datetime gives col >= %(since)s;
+a field typed date gives col >= DATE(%(since)s);
+the clauses are joined with OR.
+DATE() is required for date columns. Without it, MySQL widens 2026-12-18 to 00:00:00, which compares lower than a watermark such as 10:00, so the clause would miss rows entered later that day. The cast only moves the cut-off back to midnight. It can fetch extra rows from the watermark's day, which the upsert skips as unchanged, but it never misses one. If a model field changes to datetime, the cast goes away with it.
+
+NULL handling: the filters get no extra IS NOT NULL wrapper. It would be a no-op, because WHERE already drops NULL comparisons. A NULL on one side of an OR does not hide a row the other side matches, since NULL OR TRUE is TRUE. On OD 25.3.47 every change column is NOT NULL, and legacy rows hold 0001-01-01, not NULL. The full pass has no filter, so every row is copied once, and any later UPDATE changes SecDateTEdit/DateTStamp through ON UPDATE.
+
+SecDateTEdit is OpenDental's auto-updated TIMESTAMP and is set on insert too, so it is the precise signal. SecDateEntry is a day-level fallback for rows whose SecDateTEdit was never set.
+
+since = the last watermark minus OVERLAP (1 h). The overlap absorbs clock and daylight-saving skew. Its cost is almost nothing, because the window queries read the same rows anyway and the upsert is idempotent.
+
+The watermark is MySQL server time (SELECT NOW()) taken at the start of a pass. A row edited during a pass therefore has a timestamp of at least that start time and is fetched again by the next pass. The agent's local clock is never used.
+
+3. Deletes
+The key query of each window (§1) lists every key OpenDental still has in that range. Local rows in the range that are not listed get DeletedAt and UpdatedAt set to now. The last window has no upper end, so it also covers local rows above OpenDental's highest key. A row that is fetched again has DeletedAt cleared by the upsert; a row restored from a backup with an old timestamp is picked up by the next full pass.
+
+4. Writing to SQLite (UpdatedAt changes only on real changes)
+Rows are written with a SQLite INSERT … ON CONFLICT(pk) DO UPDATE … WHERE <any data column IS DISTINCT FROM excluded>, run as an executemany so the row count is not limited by SQLite's cap on bound variables. Rows that did not change keep their old UpdatedAt. That gives the later cloud push a clean rule: send rows where LastSync IS NULL OR UpdatedAt > LastSync (LastSync is already on SQLiteBase). Before writing, dates equal to 0001-01-01 and MySQL zero dates are set to NULL (constitution §10).
+
+5. Recovery after a crash
+A new table mirror_state holds one row per OpenDental table: TableName (primary key), Watermark (NULL means the full pass has not finished yet), LastFullPass, PassStartedAt (NULL when no pass is in progress), Cursor (the last key done). Each window's upsert, its soft-deletes and its Cursor update are committed in one SQLite transaction. After a crash or restart, the pass resumes from Cursor with the same PassStartedAt. When a pass finishes, it sets Watermark = PassStartedAt, PassStartedAt = NULL and Cursor = 0.
+
+5b. Schema check before every cycle
+At the start of each cycle (not only at startup, because a clinic can upgrade OpenDental while the agent runs), od.missing_columns(conn) runs one query: SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (<the 10 tables>).
+The expected columns for each ODTable are the OpenDental source columns of its model's data fields. That is the field name, unless ODTable.sources maps it to a different source column, e.g. {"PatientStatus": "PatStatus"}. The change-filter columns are model fields, so this covers them too.
+The comparison ignores case, as MySQL does for column names.
+If a table is missing a column, the sync logs log.error("OpenDental schema mismatch table=%s missing=%s", …) and skips that table for the cycle. The other tables still sync, and a pass that was in progress keeps its Cursor and resumes once the schema matches. A missing table is reported the same way. The log line holds only schema names, never PHI.
+6. ClientId from the login response
+The cloud login (/api/client_login) now returns ClientId along with Token and ExpiresAt. ClientId travels this path:
+
+The login response.
+The saved session row. ClientSession already has a ClientId column through SQLiteBase, so no schema change is needed.
+RuntimeContext.
+Every row the mirror writes, and every eligibility chunk.
+Changes
+http_client.py: client_login returns (token, expires_at, client_id). It checks ClientId the same way it checks Token: the value must be a non-empty string (a numeric ID is converted with str()). If it is missing, it raises CloudAuthError("login response missing ClientId"). The value is never logged.
+
+session_repo.py
+
+save_session(token, expires_at, client_id) stores ClientId on the session row.
+get_valid_session also treats a row with ClientId IS NULL as invalid. Sessions saved before this change then trigger one fresh login instead of running without a ClientId.
+auth_service.py: ensure_token returns (token, expires_at, client_id). A reused session takes saved.ClientId; a fresh login takes the ID from the response.
+
+runtime.py: add client_id: str to RuntimeContext. main.py passes it in.
+
+ClientId on synced rows
+
+mirror_repo.apply_window sets ClientId to the client_id it is given (from the runtime context) on every upserted row.
+ClientId is part of the "changed?" comparison in the upsert, so if the account ever changes, every row is rewritten with the new ID.
+chunk_repo.stage_chunk sets ClientId the same way, and also refreshes an unsent chunk whose ClientId is missing or different.
+The settings row stays without a ClientId: it is written before login happens.
+models.py
+
+Add a mixin ODMirrorBase(SQLiteBase) with DeletedAt: Optional[datetime] = None.
+Make every OD* read model a table (ODPatient(ODMirrorBase, table=True)), with __tablename__ = "od_<odtable>" and its natural key as the primary key, e.g. PatNum: int = Field(primary_key=True). Each class stays the only schema for its table, so the copy holds exactly the model's columns.
+Enum fields (Gender, PatientStatus, Relationship, Ordinal) need Field(sa_type=AutoString). Without it, SQLModel stores enum names ("MALE"), not the values the SQL returns ("Male"), and loading those rows fails.
+Columns that can hold the 0001-01-01 placeholder must become Optional, e.g. ODAppointment.AptDateTime (unscheduled appointments) and ODPatient.DateTStamp.
+Remove FName/LName from ODAppointment.
+Make the MySQL-nullable text fields Optional[str] = None. The full list is under "Checked against the OpenDental demo database" below.
+Add MirrorState(SQLiteBase, table=True) (see §5).
+init_sqlite already creates the new tables (create_all) and adds new nullable columns (_add_missing_columns). No migration code is needed.
+opendental_repo.py
+
+The ORM model is the only source of the SELECT list. A helper select_list(model, exprs) takes the model's data columns, meaning its table columns minus the ones ODMirrorBase/SQLiteBase add (CreatedAt, UpdatedAt, ClientId, LastSync, DeletedAt), and emits <expr> AS <Field> for each. <expr> defaults to the column name. A small dict overrides it only where OpenDental's raw value needs mapping:
+patient: {"Gender": "CASE WHEN Gender = 0 …", "PatientStatus": "CASE WHEN PatStatus = 0 …"}. The SELECT list comes out as exactly the 15 ODPatient fields: PatNum, FName, LName, SSN, State, Gender, Birthdate, PatientStatus, Address, Zip, ClinicNum, DateTStamp, HmPhone, WkPhone, Email.
+appointment: no overrides. The SELECT list comes out as exactly the 9 ODAppointment fields: AptNum, PatNum, AptDateTime, AptStatus, ProvNum, ClinicNum, InsPlan1, InsPlan2, DateTStamp. There is no join, and no SELECT * anywhere.
+patplan: Relationship and Ordinal get CASE expressions. The other tables need no overrides.
+A field added to or removed from a model changes its query automatically. The <expr> AS <Field> aliases also make the dict keys returned match the SQLite columns exactly, which the upsert relies on.
+The existing get_* functions use the same helper, so their hand-written SQL strings are deleted. get_appointments loses the patient join. insfilingcode and insfilingcodesubtype need no new SQL.
+The change filters and the delete check read columns too, but only these: DateTStamp, SecDateTEdit, SecDateEntry/SecDateTEntry and the primary key, all of which are ORM fields. The delete check returns only the primary key.
+Not affected: fetch_appointments, the eligibility-chunk query. It still joins patient, provider and plan columns for the eligibility payload, as it does today. Moving it onto the local copy is listed under follow-ups.
+Add OD_TABLES: a list of small frozen dataclasses ODTable(name, pk, columns, changed, model), using the filters in the §2 table.
+Add server_now(conn), missing_columns(conn), fetch_keys(conn, t, after) and fetch_window(conn, t, lo, hi, since). They return plain dicts and keys: the copy is written from dicts, because SQLModel table models skip validation anyway.
+New mirror_repo.py (SQLite side, blocking, uses get_sqlite_session)
+
+begin_pass(name, server_now), apply_window(t, lo, hi, rows, keys, client_id) (upsert, soft-delete and cursor in one transaction), finish_pass(name, full).
+New mirror_service.py
+
+mirror_table(conn, t): the window loop described in §1–§5.
+run_mirror_loop(interval_seconds): each cycle opens a fresh connection, runs every table in OD_TABLES, then sleeps. If a cycle fails, it logs the exception and the next cycle retries from the saved Cursor. Logs carry only the table name and counts, never PHI.
+Reuse the connection code in sync_service.py read_appointments: move it into a small connect_od() helper there and call that from both services.
+config.py: add mirror_interval_seconds: int = 1800 (30 min) to Settings. It must be a positive integer, like extract_interval_seconds, and config/settings.json can override it. The interval counts from the end of one cycle to the start of the next, so a long full pass never overlaps the next cycle.
+
+main.py: step 10 becomes await asyncio.gather(run_extraction_loop(...), run_mirror_loop(tuning.mirror_interval_seconds)).
+
+Field inventory (from models.py; the sync reads and stores only these)
+Model → SQLite table	OpenDental table	Key	Fields read (mapped ones in italics)	Change filter
+ODPatient → od_patient	patient	PatNum	PatNum, FName, LName, SSN, State, Gender (CASE on Gender), Birthdate, PatientStatus (CASE on PatStatus), Address, Zip, ClinicNum, DateTStamp, HmPhone, WkPhone, Email (15)	DateTStamp
+ODAppointment → od_appointment	appointment	AptNum	AptNum, PatNum, AptDateTime, AptStatus, ProvNum, ClinicNum, InsPlan1, InsPlan2, DateTStamp (9; FName/LName removed)	DateTStamp
+ODProvider → od_provider	provider	ProvNum	ProvNum, Abbr, LName, FName, NationalProvID, StateLicense, SSN, Specialty, ProvStatus, DateTStamp (10)	DateTStamp
+ODPatPlan → od_patplan	patplan	PatPlanNum	PatPlanNum, PatNum, InsSubNum, PatID, Relationship (CASE), SecDateTEdit, SecDateTEntry, Ordinal (CASE) (8)	SecDateTEdit / SecDateTEntry
+ODCarrier → od_carrier	carrier	CarrierNum	CarrierNum, CarrierName, Address, City, State, Zip, Phone, SecDateEntry, SecDateTEdit, ElectID (10)	SecDateTEdit / SecDateEntry
+ODInsSub → od_inssub	inssub	InsSubNum	InsSubNum, PlanNum, Subscriber, DateEffective, DateTerm, ReleaseInfo, AssignBen, SubscriberID, BenefitNotes, SubscNote, SecUserNumEntry, SecDateEntry, SecDateTEdit, SecurityHash (14)	SecDateTEdit / SecDateEntry
+ODInsPlan → od_insplan	insplan	PlanNum	PlanNum, CarrierNum, GroupNum, GroupName, PlanType, CobRule, MonthRenew, EmployerNum, FilingCode, PlanNote, SecDateEntry, SecDateTEdit (12)	SecDateTEdit / SecDateEntry
+ODClinic → od_clinic	clinic	ClinicNum	ClinicNum, Address, State, Zip, City, Phone, EmailAddressNum, InsBillingProv, DefaultProv, BillingAddress, BillingAddress2, BillingCity, BillingState, BillingZip, PayToAddress, PayToAddress2, PayToCity, PayToState, PayToZip, ExternalID, Region (21)	none: all rows every cycle
+ODInsFilingCode → od_insfilingcode	insfilingcode	InsFilingCodeNum	InsFilingCodeNum, Descript, EclaimCode, ItemOrder, GroupType, ExcludeOtherCoverageOnPriClaims (6)	none
+ODInsFilingCodeSubtype → od_insfilingcodesubtype	insfilingcodesubtype	InsFilingCodeSubtypeNum	InsFilingCodeSubtypeNum, InsFilingCodeNum, Descript (3)	none
+These columns exist only in SQLite and are never read from OpenDental: CreatedAt, UpdatedAt, ClientId, LastSync (from SQLiteBase) and DeletedAt (from ODMirrorBase).
+
+Type fixes this requires in models.py:
+
+ODPatient.DateTStamp, ODAppointment.DateTStamp and ODAppointment.AptDateTime become Optional, because the 0001-01-01 placeholder is stored as NULL. OpenDental datetime fields are NaiveDatetime (clinic-local time); SQLModel otherwise requires a timezone.
+The enum fields get sa_type=AutoString, so the text values are stored ("Male", "Primary insurance").
+bool fields are stored as 0/1. OpenDental's tinyint values are compatible with that.
+Checked against the OpenDental demo database (OD 25.3.47.0, MariaDB 10.11.10)
+Every model field exists, with no extra or misspelled names. That includes ExcludeOtherCoverageOnPriClaims, clinic.ExternalID and clinic.Region. The only names not found are ODAppointment.FName/LName, which come from the join and are being removed. PatientStatus is read from PatStatus through the CASE expression.
+
+All 10 tables use MyISAM.
+
+Change-column types match the generated filters. DateTStamp and SecDateTEdit are timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE. SecDateEntry is date, so DATE(since) is right. patplan.SecDateTEntry is datetime, so it gets no cast.
+
+Most timestamp columns have no index, which confirms the key-range windows are needed. Only appointment.DateTStamp and patplan.SecDateTEdit/SecDateTEntry are indexed. patient.DateTStamp, provider, carrier, inssub and insplan have none.
+
+The 0001-01-01 placeholder is real data in demo. 2 patient Birthdate values and all 12 patplan.SecDateTEntry values hold it. All of these fields are already Optional, so normalizing them to NULL is safe.
+
+sql_mode is empty (non-strict). Zero dates are therefore possible, and the zero-date normalization stays.
+
+Some text columns can be NULL in MySQL but are str (NOT NULL) in the model:
+
+patient: FName, LName, SSN, State, Address, Zip, HmPhone, WkPhone, Email
+provider: Abbr, LName, FName, NationalProvID, StateLicense, SSN
+patplan: PatID
+clinic: Address, State, Zip, City, Phone
+Demo has 0 NULLs in these columns, but a single NULL at a clinic would raise an IntegrityError and stop that table's sync at the same window every cycle. Change: these fields become Optional[str] = None, so the copy matches the source. The other str fields are NOT NULL in MySQL and stay as they are.
+
+Demo is too small to test lock times (515 patients, 372 appointments). Check the slow-query counter on a real clinic's database.
+
+Out of scope (left for later)
+The push to Cloud Postgres (it will use UpdatedAt > LastSync).
+Switching the eligibility extraction to read from the local copy instead of MySQL.
+Constitution §9 says to "prefer scoped extracts over full-table replication". This plan copies whole tables, including PHI, into the SQLCipher-encrypted SQLite file. Update §9 so the rule and the code agree.
+Verification
+New tests/test_mirror.py, in the style of FetchAppointmentsTest: a temporary SQLite database, with opendental_repo.server_now, fetch_window and fetch_keys patched. It checks that:
+the full pass inserts every row and sets Watermark;
+a second pass over the same data leaves UpdatedAt unchanged, and a changed row gets a new UpdatedAt;
+a key missing from fetch_keys gets DeletedAt, and that key reappearing clears it;
+a pass that fails partway resumes from Cursor and keeps PassStartedAt;
+0001-01-01 is stored as NULL.
+every mirrored row carries the context's ClientId.
+slow query: with SLOW_QUERY_MS patched to 0, a pass logs the slow-query warning (checked with assertLogs) and the pass summary reports slow=<number of windows>. Patching the threshold to 0 means the test never has to sleep.
+change filter: the filter generated for carrier is SecDateTEdit >= %(since)s OR SecDateEntry >= DATE(%(since)s), and the one for patplan is SecDateTEdit >= %(since)s OR SecDateTEntry >= %(since)s, with no cast.
+schema check:
+with information_schema mocked so that carrier lacks SecDateEntry, the cycle logs the mismatch, skips carrier, and still syncs the other tables;
+the expected columns for patient include PatStatus, not PatientStatus.
+enum fallback: each CASE override (Gender, PatientStatus, Relationship, Ordinal) ends in an ELSE whose value is a member of the field's enum. An OpenDental code with no mapping is then stored as Unknown / Not Used instead of failing the window. The sync writes row dicts, never model instances, so enum validation cannot abort a window either.
+column guard: for each table in OD_TABLES, the AS aliases in the generated SQL equal the model's data columns, with no extras and none missing. Patient and appointment also get an exact assertion on the expected field list, so removing a field from the model is a deliberate, visible change.
+Update test_auth_flow.py:
+the mocked login responses include ClientId, and the AsyncMock login returns a 3-tuple;
+add a "missing ClientId" error case;
+assert that a reused session returns its saved ClientId;
+add a test that a saved session without a ClientId triggers a fresh login. test_extraction.py needs a runtime context set, or stage_chunk must accept a missing one. Set one in setUp.
+Run python -m unittest discover tests from dentellix-desktop/; the existing tests still pass.
+Manually, against a real OpenDental database:
+Run python main.py. After the first pass, local row counts match SELECT COUNT(*) for each table.
+Edit a patient in OpenDental: the next cycle bumps only that row's UpdatedAt.
+During the sync, SHOW PROCESSLIST shows no long "Waiting for table level lock" entries, and the pass summaries in agent.log show slow=0. If they don't, lower WINDOW for that table.

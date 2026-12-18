@@ -20,7 +20,7 @@ def _open_encrypted(path: Path, key: str):
     """
     if "'" in key:
         raise ValueError("encryption key must not contain a single quote")
-    conn = _sqlcipher.connect(str(path), check_same_thread=False, timeout=30)
+    conn = _sqlcipher.connect(str(path), check_same_thread=False, timeout=30)  # type: ignore[attr-defined]
     conn.execute(f"PRAGMA key='{key}'")
     return conn
 
@@ -38,9 +38,43 @@ def init_sqlite(path: Path, key: str | None = None) -> Engine:
     def _on_connect(dbapi_conn, _record) -> None:
         dbapi_conn.execute("PRAGMA journal_mode=WAL")
 
+    _rename_snake_columns(_engine)
     _drop_stale_sessions(_engine)
     SQLModel.metadata.create_all(_engine)
+    _add_missing_columns(_engine)
     return _engine
+
+
+def _rename_snake_columns(engine: Engine) -> None:
+    """Migrate pre-v0.5 snake_case columns (created_at) to PascalCase (CreatedAt) in place."""
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            if not inspector.has_table(table.name):
+                continue
+            for old in (c["name"] for c in inspector.get_columns(table.name)):
+                new = "".join(part.capitalize() for part in old.split("_"))
+                if new != old and new in table.columns:
+                    conn.exec_driver_sql(f'ALTER TABLE "{table.name}" RENAME COLUMN "{old}" TO "{new}"')
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """create_all never alters tables; add new nullable columns to existing ones (keeps data)."""
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            have = {c["name"] for c in inspector.get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in have and col.nullable:
+                    conn.exec_driver_sql(
+                        f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" '
+                        f"{col.type.compile(engine.dialect)}"
+                    )
+                    if col.index:
+                        conn.exec_driver_sql(
+                            f'CREATE INDEX IF NOT EXISTS "ix_{table.name}_{col.name}" '
+                            f'ON "{table.name}" ("{col.name}")'
+                        )
 
 
 def _drop_stale_sessions(engine: Engine) -> None:

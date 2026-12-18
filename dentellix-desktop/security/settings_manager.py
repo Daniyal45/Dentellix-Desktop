@@ -68,14 +68,13 @@ def print_banner() -> None:
 
 def masked_input(prompt: str) -> str:
     """Read a secret, echoing ``*`` per character on an interactive Windows console."""
-    has_console = (
+    if not (
         os.name == "nt"
         and sys.stdin is not None
         and sys.stdout is not None
         and sys.stdin.isatty()
         and sys.stdout.isatty()
-    )
-    if not has_console:
+    ):
         return getpass.getpass(prompt)
 
     import msvcrt
@@ -196,16 +195,16 @@ def save_settings(settings: AgentSettings) -> None:
     """Encrypt sensitive fields and upsert into the settings table."""
     try:
         row = AgentSettingsRow(
-            db_host=settings.db_host,
-            db_name=settings.db_name,
-            db_user=settings.db_user,
-            db_password=_encrypt_setting(settings.db_password, "db_password"),
-            db_port=settings.db_port,
-            client_key=_encrypt_setting(settings.client_key, "client_key"),
-            user_email=settings.user_email,
-            user_password=_encrypt_setting(settings.user_password, "user_password"),
-            base_url=settings.base_url,
-            updated_at=utcnow(),
+            DbHost=settings.db_host,
+            DbName=settings.db_name,
+            DbUser=settings.db_user,
+            DbPassword=_encrypt_setting(settings.db_password, "DbPassword"),
+            DbPort=settings.db_port,
+            ClientKey=_encrypt_setting(settings.client_key, "ClientKey"),
+            UserEmail=settings.user_email,
+            UserPassword=_encrypt_setting(settings.user_password, "UserPassword"),
+            BaseUrl=settings.base_url,
+            UpdatedAt=utcnow(),
         )
         settings_repo.upsert(row)
     except SettingsError:
@@ -223,15 +222,15 @@ def load_settings() -> AgentSettings | None:
     if row is None:
         return None
     return AgentSettings(
-        db_host=row.db_host,
-        db_name=row.db_name,
-        db_user=row.db_user,
-        db_password=_decrypt_setting(row.db_password, "db_password"),
-        db_port=row.db_port,
-        client_key=_decrypt_setting(row.client_key, "client_key"),
-        user_email=row.user_email,
-        user_password=_decrypt_setting(row.user_password, "user_password"),
-        base_url=row.base_url,
+        db_host=row.DbHost,
+        db_name=row.DbName,
+        db_user=row.DbUser,
+        db_password=_decrypt_setting(row.DbPassword, "DbPassword"),
+        db_port=row.DbPort,
+        client_key=_decrypt_setting(row.ClientKey, "ClientKey"),
+        user_email=row.UserEmail,
+        user_password=_decrypt_setting(row.UserPassword, "UserPassword"),
+        base_url=row.BaseUrl,
     )
 
 

@@ -21,11 +21,11 @@ def _parse_expiry(raw: object) -> datetime:
     if isinstance(raw, (int, float)) and raw > 0:
         return datetime.fromtimestamp(raw, tz=timezone.utc)
     if not isinstance(raw, str) or not raw.strip():
-        raise CloudAuthError("login response missing expires_at")
+        raise CloudAuthError("login response missing ExpiresAt")
     try:
         parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
     except ValueError as exc:
-        raise CloudAuthError("login response has invalid expires_at") from exc
+        raise CloudAuthError("login response has invalid ExpiresAt") from exc
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
@@ -38,10 +38,10 @@ async def client_login(
     client_key: str,
     timeout: httpx.Timeout | float = DEFAULT_TIMEOUT,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> tuple[str, datetime]:
-    """Authenticate the desktop client and return ``(token, expires_at_utc)``."""
+) -> tuple[str, datetime, str]:
+    """Authenticate the desktop client and return ``(token, expires_at_utc, client_id)``."""
     url = f"{base_url.rstrip('/')}{LOGIN_ENDPOINT}"
-    payload = {"email": email, "password": password, "client_key": client_key}
+    payload = {"Email": email, "Password": password, "ClientKey": client_key}
     try:
         async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
             response = await client.post(url, json=payload)
@@ -58,10 +58,13 @@ async def client_login(
         raise CloudAuthError("cloud login returned invalid JSON") from exc
     if not isinstance(body, dict):
         raise CloudAuthError("cloud login returned unexpected payload")
-    token = body.get("token")
+    token = body.get("Token")
     if not isinstance(token, str) or not token.strip():
-        raise CloudAuthError("cloud login response missing token")
-    expires_at = _parse_expiry(body.get("expires_at"))
+        raise CloudAuthError("cloud login response missing Token")
+    expires_at = _parse_expiry(body.get("ExpiresAt"))
+    client_id = body.get("ClientId")
+    if not isinstance(client_id, (str, int)) or not str(client_id).strip():
+        raise CloudAuthError("cloud login response missing ClientId")
     log.info("cloud login succeeded expires_at=%s", expires_at.isoformat())
-    return token, expires_at
+    return token, expires_at, str(client_id).strip()
 

@@ -8,7 +8,7 @@ import security.settings_manager as settings_manager
 from db.mysql_db import test_connection
 from db.sqlite_db import init_sqlite
 from services import auth_service, runtime
-from services.sync_service import run_extraction_loop
+from services.mirror_service import run_mirror_loop
 
 log = logging.getLogger("agent")
 
@@ -38,17 +38,17 @@ async def main() -> int:
         log.error("local SQLite initialization failed error=%s", type(exc).__name__)
         return 1
 
-    # 2-3. Load or collect settings from SQLite, decrypt sensitive values.
     try:
-        agent_settings = await asyncio.to_thread(settings_manager.ensure_settings)
-    except settings_manager.SettingsError as exc:
-        log.error("configuration initialization failed: %s", exc)
-        return 1
-    except (EOFError, KeyboardInterrupt):
-        log.error("configuration input interrupted; startup aborted")
-        return 1
+        # 2-3. Load or collect settings from SQLite, decrypt sensitive values.
+        try:
+            agent_settings = await asyncio.to_thread(settings_manager.ensure_settings)
+        except settings_manager.SettingsError as exc:
+            log.error("configuration initialization failed: %s", exc)
+            return 1
+        except (EOFError, KeyboardInterrupt):
+            log.error("configuration input interrupted; startup aborted")
+            return 1
 
-    try:
         # 5. Open Dental MySQL connectivity (read-only SELECT 1).
         connected = await test_connection(
             host=agent_settings.db_host,
@@ -62,18 +62,20 @@ async def main() -> int:
             return 1
 
         # 6-8. Reuse a valid saved JWT, otherwise authenticate with FastAPI and store it.
+        # The OpenDental copy does not need the cloud, so a failed login does not stop startup.
+        token = expires_at = client_id = None
         try:
-            token, expires_at = await auth_service.ensure_token(agent_settings)
+            token, expires_at, client_id = await auth_service.ensure_token(agent_settings)
         except auth_service.AuthenticationError as exc:
-            log.error("cloud authentication failed: %s", exc)
-            return 1
+            log.warning("cloud authentication failed, continuing without the cloud: %s", exc)
 
         # 9. Make configuration and token available to application services.
-        runtime.set_context(runtime.RuntimeContext(agent_settings, token, expires_at))
+        runtime.set_context(runtime.RuntimeContext(agent_settings, token, expires_at, client_id))
         log.info("startup complete; starting background services")
 
         # 10. Background services start only after initialization succeeded.
-        await run_extraction_loop(tuning.lookahead_days, tuning.extract_interval_seconds)
+        # On hold until Dentellix Cloud is ready: sync_service.run_extraction_loop (stages cloud uploads).
+        await run_mirror_loop(tuning.mirror_interval_seconds)
         return 0
     finally:
         engine.dispose()

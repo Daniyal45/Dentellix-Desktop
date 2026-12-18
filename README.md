@@ -2,15 +2,15 @@
 
 ## Description
 
-Dentellix Desktop is the Windows-side agent of the Dentellix dental insurance eligibility system. It runs next to a clinic's OpenDental database, reads upcoming appointments, and prepares them for eligibility checks through Dentellix Cloud. All connections are outbound: the cloud never connects in to the clinic.
+Dentellix Desktop is the Windows-side agent of the Dentellix dental insurance eligibility system. It runs next to a clinic's OpenDental database and keeps an encrypted local copy of the tables needed for eligibility checks. Sending data to Dentellix Cloud is on hold while the cloud is under development. All connections are outbound: the cloud never connects in to the clinic.
 
 On startup the agent:
 
 1. Opens its local encrypted database (`data/client.db`).
 2. Loads the saved settings, or asks for them on first run.
 3. Checks the OpenDental MySQL connection.
-4. Logs in to Dentellix Cloud, or reuses a saved token that is still valid.
-5. Reads appointments from today through the next 3 days, every 15 minutes, and stages them locally as one chunk per date.
+4. Logs in to Dentellix Cloud, or reuses a saved token that is still valid. If the login fails, the agent logs a warning and continues.
+5. Copies the OpenDental tables into the local database, then picks up changes 30 minutes after each cycle ends.
 
 ### Project status
 
@@ -18,9 +18,9 @@ The project is in early development.
 
 | Working | Not yet implemented |
 | --- | --- |
-| Startup and configuration | Upload of staged appointments to the cloud |
+| Startup and configuration | Staging and upload of appointments to the cloud (on hold) |
 | Cloud login and token reuse | WebSocket control channel and heartbeat |
-| Appointment extraction and local staging | Service supervision |
+| Local copy of the OpenDental tables | Service supervision |
 | Temporary local test server | PDF and XML documents |
 | | Windows installer (NSIS) |
 
@@ -33,7 +33,7 @@ The project is in early development.
 | Operating system | Windows 10 or later |
 | Python | 3.12 |
 | OpenDental database | MySQL or MariaDB, reachable from this machine |
-| Dentellix Cloud | A running server, plus an account email, password and client key |
+| Dentellix Cloud | Account email, password, client key and server URL are asked for on first run; the server does not need to be running |
 
 ### Python packages
 
@@ -60,7 +60,7 @@ config.py          Paths and runtime settings
 db/                Local SQLite, OpenDental access, repositories
 net/               Cloud HTTP client
 security/          Encryption and settings collection
-services/          Authentication and appointment sync
+services/          Authentication and OpenDental sync
 web/, static/      Temporary local test server and page
 docs/              Document generation (planned)
 installer/         Windows installer (planned)
@@ -112,8 +112,7 @@ To change the defaults, create `config/settings.json`:
 
 ```json
 {
-  "extract_interval_seconds": 900,
-  "lookahead_days": 3,
+  "mirror_interval_seconds": 1800,
   "log_level": "INFO"
 }
 ```
@@ -149,11 +148,29 @@ python -m web.bottle_app 8081   # custom port
 | `/` | Test page |
 | `/api/patients` | Patients |
 | `/get/appointments` | Appointments |
+| `/get/inssubs` | Insurance subscribers |
+| `/get/insplans` | Insurance plans |
+| `/get/providers` | Providers |
+| `/get/carriers` | Carriers |
 
-Both data routes are paged: pass the returned `next_after` value as `?after=`.
+All data routes are paged: pass the returned `NextAfter` value as `?after=`.
 
 ### Run the tests
 
 ```powershell
 python -m unittest
+```
+
+### Check the code for errors (pyflakes)
+
+[pyflakes](https://pypi.org/project/pyflakes/) finds unused imports, undefined names and similar mistakes. It is a development tool, pinned in [requirements-dev.txt](dentellix-desktop/requirements-dev.txt) and not needed to run the app. Install it once, inside the virtual environment:
+
+```powershell
+pip install -r requirements-dev.txt
+```
+
+Then, from the `dentellix-desktop` folder, check the whole project (no output means no problems found):
+
+```powershell
+python -m pyflakes web db services net security scripts tests docs config.py main.py
 ```

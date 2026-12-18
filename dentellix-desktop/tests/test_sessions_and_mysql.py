@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlmodel import select
 
 from db import sqlite_db
-from db.models import ClientSession, utcnow
+from db.models import ClientSession, EligibilityChunk, utcnow
 from db.mysql_db import test_connection
 from db.repositories import session_repo
 
-test_connection.__test__ = False  # prevent pytest from collecting this imported helper
+test_connection.__test__ = False  # type: ignore[attr-defined]  # prevent pytest from collecting this imported helper
 
 
 def _make_cursor(fetchone_result=(1,), execute_error=None):
@@ -93,26 +93,45 @@ class SessionRepoTest(unittest.TestCase):
             }
             columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
         self.assertIn("sessions", tables)
-        self.assertTrue({"id", "expires_at", "created_at", "token"} <= columns)
+        self.assertTrue({"Id", "ExpiresAt", "CreatedAt", "Token"} <= columns)
+
+    def test_snake_case_columns_are_renamed_in_place(self) -> None:
+        with sqlite_db.get_sqlite_session() as session:
+            conn = session.connection()
+            conn.exec_driver_sql("DROP TABLE eligibilitychunk")
+            conn.exec_driver_sql(
+                "CREATE TABLE eligibilitychunk (id INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT,"
+                " idempotency_key TEXT UNIQUE, status TEXT, payload_json TEXT, retry_count INTEGER)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO eligibilitychunk VALUES"
+                " (7, '2026-12-01 00:00:00', '2026-12-01 00:00:00', 'k', 'UNPROCESSED', 'p', 0)"
+            )
+            session.commit()
+        self.engine.dispose()
+        self.engine = sqlite_db.init_sqlite(Path(self.tmp.name) / "client.db")
+        with sqlite_db.get_sqlite_session() as session:
+            chunk = session.exec(select(EligibilityChunk)).one()
+        self.assertEqual((chunk.Id, chunk.IdempotencyKey, chunk.PayloadJson), (7, "k", "p"))
 
     def test_session_reuse_expiry_and_latest_only(self) -> None:
         self.assertIsNone(session_repo.get_valid_session())
-        session_repo.save_session("token-one", utcnow() + timedelta(hours=1))
+        session_repo.save_session("token-one", utcnow() + timedelta(hours=1), "c")
         valid = session_repo.get_valid_session()
         self.assertIsNotNone(valid)
         assert valid is not None
-        self.assertEqual(valid.token, "token-one")
-        self.assertIsNotNone(valid.created_at)
+        self.assertEqual(valid.Token, "token-one")
+        self.assertIsNotNone(valid.CreatedAt)
 
-        session_repo.save_session("token-two", utcnow() + timedelta(hours=2))
+        session_repo.save_session("token-two", utcnow() + timedelta(hours=2), "c")
         with sqlite_db.get_sqlite_session() as session:
             rows = list(session.exec(select(ClientSession)).all())
-        self.assertEqual([r.token for r in rows], ["token-two"])
+        self.assertEqual([r.Token for r in rows], ["token-two"])
         latest = session_repo.get_valid_session()
         assert latest is not None
-        self.assertEqual(latest.token, "token-two")
+        self.assertEqual(latest.Token, "token-two")
 
-        session_repo.save_session("token-expired", utcnow() - timedelta(minutes=1))
+        session_repo.save_session("token-expired", utcnow() - timedelta(minutes=1), "c")
         self.assertIsNone(session_repo.get_valid_session())
 
 

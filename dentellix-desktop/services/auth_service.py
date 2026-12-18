@@ -20,16 +20,16 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-async def ensure_token(settings: AgentSettings) -> tuple[str, datetime]:
-    """Return a valid JWT and its expiry in UTC, reusing the stored session when possible."""
+async def ensure_token(settings: AgentSettings) -> tuple[str, datetime, str]:
+    """Return a valid JWT, its expiry in UTC and the ClientId, reusing the stored session when possible."""
     saved = await asyncio.to_thread(session_repo.get_valid_session)
-    if saved is not None:
-        expires_at = _as_utc(saved.expires_at)
+    if saved is not None and saved.ClientId is not None:
+        expires_at = _as_utc(saved.ExpiresAt)
         log.info("reusing saved JWT session expires_at=%s", expires_at.isoformat())
-        return saved.token, expires_at
+        return saved.Token, expires_at, saved.ClientId
 
     try:
-        token, expires_at = await client_login(
+        token, expires_at, client_id = await client_login(
             base_url=settings.base_url,
             email=settings.user_email,
             password=settings.user_password,
@@ -38,6 +38,6 @@ async def ensure_token(settings: AgentSettings) -> tuple[str, datetime]:
     except CloudAuthError as exc:
         raise AuthenticationError(str(exc)) from exc
 
-    await asyncio.to_thread(session_repo.save_session, token, expires_at)
+    await asyncio.to_thread(session_repo.save_session, token, expires_at, client_id)
     log.info("stored new JWT session expires_at=%s", expires_at.isoformat())
-    return token, expires_at
+    return token, expires_at, client_id

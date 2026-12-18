@@ -137,9 +137,9 @@ Payload:
 
 ```json
 {
-  "email": "user_email",
-  "password": "user_password",
-  "client_key": "client_key"
+  "Email": "user_email",
+  "Password": "user_password",
+  "ClientKey": "client_key"
 }
 ```
 
@@ -149,12 +149,15 @@ Expected response:
 
 ```json
 {
-  "token": "JWT_TOKEN",
-  "expiresAt": "2026-12-15T14:30:00Z"
+  "Token": "JWT_TOKEN",
+  "ExpiresAt": "2026-12-15T14:30:00Z",
+  "ClientId": "CLIENT_ID"
 }
 ```
 
 Validate the response and handle HTTP, network, and parsing errors. Never log credentials or JWTs.
+
+If login fails, log a warning and continue: the local copy of OpenDental does not need the cloud.
 
 ## 8. SQLite JWT Sessions
 
@@ -162,13 +165,14 @@ The `sessions` table in `client.db` stores the latest cloud JWT.
 
 | Column | Type |
 |---|---|
-| id | Auto-generated integer primary key |
-| expiresAt | DateTime |
-| createdAt | UTC DateTime, automatically generated |
-| token | Text |
+| Id | Auto-generated integer primary key |
+| ExpiresAt | DateTime |
+| CreatedAt | UTC DateTime, automatically generated |
+| Token | Text |
+| ClientId | Text, issued by the cloud on login |
 
 Before cloud login:
-- Reuse an existing unexpired JWT if available.
+- Reuse an existing unexpired JWT if available and it has a ClientId.
 - Otherwise authenticate with FastAPI.
 - Store the new JWT and expiry.
 - Keep only the latest session.
@@ -186,10 +190,11 @@ Implement this order:
 4. Decrypt sensitive setting values into memory (`AgentSettings` dataclass).
 5. Test Open Dental MySQL connectivity.
 6. Check for a valid saved JWT in the `sessions` table.
-7. Authenticate with FastAPI if required.
+7. Authenticate with FastAPI if required. A failure does not stop startup.
 8. Save the JWT session.
 9. Make configuration and token available to application services.
-10. Start Bottle, WebSocket, heartbeat, and other services.
+10. Start the OpenDental copy (`mirror_service`). Cloud-bound services, including the appointment staging in
+    `sync_service`, are on hold until Dentellix Cloud is ready.
 
 **Important:** SQLite must be initialized before settings are accessed because settings live in SQLite.
 Do not start background services before initialization succeeds.

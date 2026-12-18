@@ -1,60 +1,59 @@
-"""Temporary test server — NOT for production (see documents/TEMPORARY_WORK.txt).
+"""Temporary test server — NOT for production (see documents/04- TEMPORARY_WORK.txt).
 
-Four routes:
-  GET /                   → static/index.html
-  GET /assets/<filename>  → static/assets/
-  GET /api/patients       → patients from the MySQL db in SQLite settings
-  GET /get/appointments   → appointments from the same db
-                            (both: after= PatNum/AptNum cursor; response has next_after)
+Serves the local SQLite mirror (od_* tables kept by services/mirror_service.py), not OpenDental.
+Routes:
+  GET /                         → static/index.html
+  GET /assets/<filename>        → static/assets/
+  GET /assets/font/<filename>   → static/assets/font/ (Hanken Grotesk)
+  GET /api/patients             → patients         (?after=PatNum cursor)
+  GET /get/appointments         → appointments     (?after=AptNum cursor)
+  GET /get/inssubs              → insurance subscribers (?after=InsSubNum)
+  GET /get/insplans             → insurance plans  (?after=PlanNum)
+  GET /get/providers            → providers        (?after=ProvNum)
+  GET /get/carriers             → carriers         (?after=CarrierNum)
+                                  (all: response has NextAfter; soft-deleted rows are skipped)
 
 Run standalone:  python -m web.bottle_app
 """
-import asyncio
 import json
 from pathlib import Path
 
-import aiomysql
 from bottle import Bottle, static_file, response, request
+from sqlmodel import col, select
 
 import config
-from db.repositories.opendental_repo import PAGE_SIZE, get_appointments, get_patients
-from db.sqlite_db import init_sqlite
-from security.settings_manager import load_settings
+from db.repositories.opendental_repo import (
+    APPOINTMENT, CARRIER, INSPLAN, INSSUB, PAGE_SIZE, PATIENT, PROVIDER, ODTable,
+)
+from db.sqlite_db import get_sqlite_session, init_sqlite
 
 app = Bottle()
 
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 
-async def _fetch(query, s, after: int):
-    """`s` is the settings row the desktop agent uses (client.db `settings` table)."""
-    conn = await aiomysql.connect(
-        host=s.db_host, port=s.db_port, db=s.db_name,
-        user=s.db_user, password=s.db_password, connect_timeout=5,
-    )
-    try:
-        return await query(conn, after)
-    finally:
-        conn.close()
 
-
-def _db_page(query, key: str, id_field: str) -> str:
+def _local_page(t: ODTable, key: str) -> str:
     try:
         # FormsDict has no stubs; Bottle types query as DictProperty.
         after = max(0, int(getattr(request.query, "after", "") or "0"))
     except ValueError:
         after = 0
-    s = load_settings()
-    if s is None:
+    pk = getattr(t.model, t.pk)
+    stmt = select(t.model).where(pk > after, col(t.model.DeletedAt).is_(None)).order_by(pk).limit(PAGE_SIZE)
+    try:
+        with get_sqlite_session() as session:
+            rows = session.exec(stmt).all()
+    except RuntimeError:  # init_sqlite() has not run; get_sqlite_session raises this
         response.status = 503
-        return json.dumps({"error": "no settings row in local SQLite; run the agent setup first"})
-    rows = asyncio.run(_fetch(query, s, after))
+        return json.dumps({"Error": "local SQLite is not initialized; start the server with python -m web.bottle_app"})
     response.content_type = "application/json"
-    return json.dumps({  # "source" shows which database answered; no credentials
-        "source": f"{s.db_host}:{s.db_port}/{s.db_name}",
-        "after": after,
-        "page_size": PAGE_SIZE,
-        "next_after": getattr(rows[-1], id_field) if rows else None,
-        key: [r.model_dump(mode="json") for r in rows],
+    return json.dumps({
+        "Source": "local SQLite (client.db)",
+        "After": after,
+        "PageSize": PAGE_SIZE,
+        "NextAfter": getattr(rows[-1], t.pk) if rows else None,
+        # warnings=False: enum fields hold plain strings from the mirror; the values are correct.
+        key: [r.model_dump(mode="json", warnings=False) for r in rows],
     })
 
 
@@ -68,19 +67,45 @@ def assets(filename):
     return static_file(filename, root=str(_STATIC / "assets"))
 
 
+@app.route("/assets/font/<filename>")
+def fonts(filename):
+    # explicit type: the Windows mimetypes registry may not know .ttf/.otf
+    return static_file(filename, root=str(_STATIC / "assets" / "font"), mimetype="font/" + filename.rsplit(".", 1)[-1])
+
+
 @app.route("/api/patients")
 def api_patients():
-    return _db_page(get_patients, "patients", "PatNum")
+    return _local_page(PATIENT, "Patients")
 
 
 @app.route("/get/appointments")
 def api_appointments():
-    return _db_page(get_appointments, "appointments", "AptNum")
+    return _local_page(APPOINTMENT, "Appointments")
+
+
+@app.route("/get/inssubs")
+def api_inssubs():
+    return _local_page(INSSUB, "InsSubs")
+
+
+@app.route("/get/insplans")
+def api_insplans():
+    return _local_page(INSPLAN, "InsPlans")
+
+
+@app.route("/get/providers")
+def api_providers():
+    return _local_page(PROVIDER, "Providers")
+
+
+@app.route("/get/carriers")
+def api_carriers():
+    return _local_page(CARRIER, "Carriers")
 
 
 if __name__ == "__main__":
     import sys
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5050
-    init_sqlite(config.SQLITE_PATH)  # load_settings() needs the SQLite engine
+    init_sqlite(config.SQLITE_PATH)  # the routes read through the SQLite engine
     print(f"Test server -> http://localhost:{port}/")
     app.run(host="localhost", port=port, debug=True)  # no reloader: bottle relaunches "-m web", not this module

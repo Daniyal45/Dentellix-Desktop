@@ -51,7 +51,7 @@ class StartupFlowTest(unittest.IsolatedAsyncioTestCase):
             "init_sqlite": patch.object(agent_main, "init_sqlite", return_value=engine),
             "test_connection": patch.object(agent_main, "test_connection", return_value=False),
             "auth": patch.object(agent_main.auth_service, "ensure_token", new=auth),
-            "loop": patch.object(agent_main, "run_extraction_loop", new=loop),
+            "loop": patch.object(agent_main, "run_mirror_loop", new=loop),
         })
         with patches["load_settings"], patches["setup_logging"], patches["print_banner"], \
                 patches["ensure_settings"], patches["init_sqlite"], patches["test_connection"], \
@@ -72,19 +72,20 @@ class StartupFlowTest(unittest.IsolatedAsyncioTestCase):
 
         async def fake_auth(settings: AgentSettings):
             events.append("auth")
-            return "jwt-token", expires
+            return "jwt-token", expires, "client-1"
 
-        async def fake_loop(lookahead_days: int, interval_seconds: int) -> None:
+        async def fake_loop(interval_seconds: int) -> None:
             events.append("services")
+            self.assertEqual(interval_seconds, self.tuning.mirror_interval_seconds)
             context = runtime.get_context()
-            self.assertEqual(context.token, "jwt-token")
+            self.assertEqual((context.token, context.client_id), ("jwt-token", "client-1"))
             self.assertEqual(context.settings, self.agent_settings)
 
         patches = self._base_patches(**{
             "init_sqlite": patch.object(agent_main, "init_sqlite", return_value=engine),
             "test_connection": patch.object(agent_main, "test_connection", return_value=True),
             "auth": patch.object(agent_main.auth_service, "ensure_token", new=fake_auth),
-            "loop": patch.object(agent_main, "run_extraction_loop", new=fake_loop),
+            "loop": patch.object(agent_main, "run_mirror_loop", new=fake_loop),
         })
         with patches["load_settings"], patches["setup_logging"], patches["print_banner"], \
                 patches["ensure_settings"], patches["init_sqlite"], patches["test_connection"], \
@@ -123,23 +124,28 @@ class StartupFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exit_code, 1)
         engine.dispose.assert_called_once()
 
-    async def test_auth_failure_aborts_before_services(self) -> None:
+    async def test_auth_failure_still_starts_the_mirror(self) -> None:
+        async def fake_loop(interval_seconds: int) -> None:
+            context = runtime.get_context()
+            contexts.append((context.token, context.client_id))
+            self.assertEqual(context.settings, self.agent_settings)
+
+        contexts: list[tuple] = []
         engine = MagicMock()
-        loop = AsyncMock()
         auth = AsyncMock(side_effect=auth_service.AuthenticationError("status 401"))
         patches = self._base_patches(**{
             "init_sqlite": patch.object(agent_main, "init_sqlite", return_value=engine),
             "test_connection": patch.object(agent_main, "test_connection", return_value=True),
             "auth": patch.object(agent_main.auth_service, "ensure_token", new=auth),
-            "loop": patch.object(agent_main, "run_extraction_loop", new=loop),
+            "loop": patch.object(agent_main, "run_mirror_loop", new=fake_loop),
         })
         with patches["load_settings"], patches["setup_logging"], patches["print_banner"], \
                 patches["ensure_settings"], patches["init_sqlite"], patches["test_connection"], \
                 patches["auth"], patches["loop"]:
             exit_code = await agent_main.main()
-        self.assertEqual(exit_code, 1)
+        self.assertEqual(exit_code, 0)
         auth.assert_awaited_once()
-        loop.assert_not_awaited()
+        self.assertEqual(contexts, [(None, None)])
         engine.dispose.assert_called_once()
         with self.assertRaises(RuntimeError):
             runtime.get_context()
